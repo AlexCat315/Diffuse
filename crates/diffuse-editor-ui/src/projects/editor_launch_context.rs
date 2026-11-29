@@ -23,15 +23,16 @@ use cove_runtime::scene::{LocalInvalidationHandle, UIWorkSchedulerHolder};
 use cove_ui::hosts::AppDisplayHandle;
 use cove_ui::hosts::desktop::display::AppAuxiliaryWindowRequest;
 use cove_ui_addons::workspace::{
-    SubscriptionToken as WorkspaceSubscriptionToken, WorkspaceController, WorkspacePanelID, WorkspacePanelRegistry,
+    SubscriptionToken as WorkspaceSubscriptionToken, WorkspaceController, WorkspacePanelID,
+    WorkspacePanelRegistry,
 };
-use cove_ui_compose::{AnyView, State};
 use cove_ui_compose::scene_core::{ObservableObject, ObservablePublisher};
+use cove_ui_compose::{AnyView, State};
 use diffuse_editor_core::application::editor_application::{
     EditorApplication, EditorApplicationOptions,
 };
-use diffuse_editor_core::contributions::workbench::contributed::ContributedPanel;
 use diffuse_editor_core::assets::asset_catalog::EditorViewportDropTarget;
+use diffuse_editor_core::contributions::workbench::contributed::ContributedPanel;
 use diffuse_editor_core::editing::viewport::editor_viewport_frame_drive::EditorViewportFrameDrive;
 use diffuse_editor_core::editing::viewport::editor_viewport_input_controller::EditorViewportInputController;
 use diffuse_editor_core::localization::EditorLocalizationPreferences;
@@ -91,7 +92,11 @@ impl EditorLaunchBundle {
         }
         let next_document = {
             let mut registry = self.registry.borrow_mut();
-            if !sync_contributed_panels(&self.app, &mut registry, &mut self.contributed_panels.borrow_mut()) {
+            if !sync_contributed_panels(
+                &self.app,
+                &mut registry,
+                &mut self.contributed_panels.borrow_mut(),
+            ) {
                 return;
             }
             reconciled_workspace_document(self.controller.borrow().document().clone(), &registry)
@@ -100,7 +105,8 @@ impl EditorLaunchBundle {
         if *controller.document() != next_document {
             controller.replace(next_document);
         }
-        self.registry_revision.update(|revision| *revision = revision.wrapping_add(1));
+        self.registry_revision
+            .update(|revision| *revision = revision.wrapping_add(1));
     }
 }
 

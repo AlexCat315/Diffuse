@@ -30,7 +30,7 @@ pub fn localized_panel_title(id: &str) -> String {
 }
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -226,12 +226,9 @@ use crate::panels::console::editor_output_panel::EditorOutputPanel;
 use crate::panels::details::EditorDetailsPanel;
 use crate::panels::documents::editor::DocumentEditorPanel;
 use crate::panels::documents::files::DocumentFilesPanel;
-use crate::panels::plugins::host::DockedPluginView;
-use diffuse_editor_core::contributions::workbench::contributed::{
-    ContributedPanel, ContributedPanelContent,
-};
 use crate::panels::hierarchy::hierarchy_panel::HierarchyPanel;
 use crate::panels::inspector::inspector_panel::InspectorPanel;
+use crate::panels::plugins::host::DockedPluginView;
 use crate::panels::source_control::panel::SourceControlPanel;
 use crate::panels::tasks::runner::TasksPanel;
 use crate::panels::terminal::shell::{EditorTerminal, EditorTerminalPanel};
@@ -240,6 +237,9 @@ use crate::root::workspace::editor_workspace_defaults::EditorWorkspaceDefaults;
 use crate::root::workspace::follower::EditorContentFollower;
 use crate::shell::sidebar::{EditorSidebar, EditorSidebarPane};
 use crate::shell::workbench_link::EditorWorkbenchLink;
+use diffuse_editor_core::contributions::workbench::contributed::{
+    ContributedPanel, ContributedPanelContent,
+};
 use diffuse_editor_core::state::workspace::content::EditorContent;
 
 pub fn make_workspace_registry(
@@ -268,8 +268,11 @@ pub fn make_workspace_registry(
             move || AnyView::new(TasksPanel::new(&app))
         });
     let source_control = WorkspacePanelDescriptor::new(
-        "source-control".into(), localized_panel_title("source-control"),
-    ).default_slot(WorkspaceSlotID::leading()).content({
+        "source-control".into(),
+        localized_panel_title("source-control"),
+    )
+    .default_slot(WorkspaceSlotID::leading())
+    .content({
         let source_control = AnyView::new(SourceControlPanel::new(app.clone()));
         move || source_control.clone()
     });
@@ -329,13 +332,14 @@ pub fn make_workspace_registry(
             let details = EditorDetailsPanel::new(app.clone());
             move || AnyView::new(details.clone())
         });
-    let animation = WorkspacePanelDescriptor::new("animation".into(), localized_panel_title("animation"))
-        .default_slot(WorkspaceSlotID::bottom())
-        .configure(|panel| panel.icon_asset_key = Some("panel.animation".into()))
-        .content({
-            let inspector = InspectorPanel::animation(app.clone());
-            move || AnyView::new(inspector.clone())
-        });
+    let animation =
+        WorkspacePanelDescriptor::new("animation".into(), localized_panel_title("animation"))
+            .default_slot(WorkspaceSlotID::bottom())
+            .configure(|panel| panel.icon_asset_key = Some("panel.animation".into()))
+            .content({
+                let inspector = InspectorPanel::animation(app.clone());
+                move || AnyView::new(inspector.clone())
+            });
     let console = WorkspacePanelDescriptor::new(
         WorkspacePanelID::from("console"),
         localized_panel_title("console"),
@@ -354,7 +358,17 @@ pub fn make_workspace_registry(
                 move || AnyView::new(EditorTerminalPanel::new(terminal.clone()))
             });
     WorkspacePanelRegistry::new([
-        outline, sidebar, scene, console, terminal, files, tasks, documents, details, animation, source_control,
+        outline,
+        sidebar,
+        scene,
+        console,
+        terminal,
+        files,
+        tasks,
+        documents,
+        details,
+        animation,
+        source_control,
     ])
 }
 
@@ -364,12 +378,19 @@ pub fn sync_contributed_panels(
     registry: &mut WorkspacePanelRegistry,
     previous: &mut BTreeMap<WorkspacePanelID, ContributedPanel>,
 ) -> bool {
-    let next: BTreeMap<_, _> = app.workbench_catalog().panels.into_iter()
-        .filter(|panel| panel.content == ContributedPanelContent::Model
-            && panel.surface.is_none() && panel.in_surface.is_none())
+    let next: BTreeMap<_, _> = app
+        .workbench_catalog()
+        .panels
+        .into_iter()
+        .filter(|panel| {
+            panel.content == ContributedPanelContent::Model
+                && panel.surface.is_none()
+                && panel.in_surface.is_none()
+        })
         .filter_map(|panel| {
             let id = WorkspacePanelID::from(panel.id.as_str());
-            (previous.contains_key(&id) || registry.descriptor(&id).is_none()).then_some((id, panel))
+            (previous.contains_key(&id) || registry.descriptor(&id).is_none())
+                .then_some((id, panel))
         })
         .collect();
     if *previous == next {
@@ -384,7 +405,8 @@ pub fn sync_contributed_panels(
         }
         let icon_key = panel.icon.as_ref().and_then(|icon| {
             let bundle = crate::resources_support::EditorAppResourceBundle::bundle_if_available()?;
-            let svg = std::fs::read(bundle.root().join("PanelIcons").join(format!("{icon}.svg"))).ok()?;
+            let svg =
+                std::fs::read(bundle.root().join("PanelIcons").join(format!("{icon}.svg"))).ok()?;
             let key = format!("panel.{icon}");
             cove_ui_addons::workspace::WorkspacePanelIconCatalog::register(key.clone(), svg);
             Some(key)
@@ -397,7 +419,10 @@ pub fn sync_contributed_panels(
                     panel.icon_asset_key = icon_key;
                 })
                 .content({
-                    let view = AnyView::new(DockedPluginView { app: app.clone(), id: panel.id.clone() });
+                    let view = AnyView::new(DockedPluginView {
+                        app: app.clone(),
+                        id: panel.id.clone(),
+                    });
                     move || view.clone()
                 }),
         );
