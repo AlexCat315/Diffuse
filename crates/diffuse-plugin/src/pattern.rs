@@ -88,9 +88,9 @@ pub fn lower_dash(value: &str, minimum: usize, maximum: usize) -> bool {
 }
 
 /// `^[a-z][a-z0-9.]{n,m}$` — plugin ids, theme ids, panel surfaces.
-pub fn lower_dot(value: &str, minimum: usize, maximum: usize) -> bool {
+pub fn lower_dot_dash(value: &str, minimum: usize, maximum: usize) -> bool {
     shape(value, minimum, maximum, lower, |character| {
-        lower_or_digit(character) || dot(character)
+        lower_or_digit(character) || dot(character) || dash(character)
     })
 }
 
@@ -181,7 +181,7 @@ pub fn extension_id(value: &str) -> bool {
     let Some((head, version)) = value.split_once("/v") else {
         return false;
     };
-    lower_dot(head, 3, 96) && version_number(version)
+    lower_dot_dash(head, 3, 96) && version_number(version)
 }
 
 /// `^cove\.[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)*/v[1-9][0-9]*$` — a
@@ -524,14 +524,21 @@ mod tests {
 
     #[test]
     fn plugin_ids_match_the_swift_pattern() {
-        assert!(lower_dot("studio.core", 3, 64));
-        assert!(lower_dot("a.b", 3, 64));
-        assert!(!lower_dot("Studio.core", 3, 64));
-        assert!(!lower_dot("a", 3, 64));
+        assert!(lower_dot_dash("studio.core", 3, 64));
+        assert!(lower_dot_dash("studio.swift-support", 3, 64));
+        assert!(lower_dot_dash(
+            "studio.swift-support.language-server",
+            3,
+            128
+        ));
+        assert!(!lower_dot_dash("studio.swift_support", 3, 64));
+        assert!(lower_dot_dash("a.b", 3, 64));
+        assert!(!lower_dot_dash("Studio.core", 3, 64));
+        assert!(!lower_dot_dash("a", 3, 64));
         // `.` is in the set, so a doubled dot is still well formed.
-        assert!(lower_dot("studio..", 3, 64));
-        assert!(!lower_dot("studio core", 3, 64));
-        assert!(!lower_dot("", 3, 64));
+        assert!(lower_dot_dash("studio..", 3, 64));
+        assert!(!lower_dot_dash("studio core", 3, 64));
+        assert!(!lower_dot_dash("", 3, 64));
     }
 
     #[test]

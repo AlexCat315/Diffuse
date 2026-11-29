@@ -19,7 +19,7 @@ use crate::contract::resources::{
 };
 use crate::contribution::registry::ContributionPointRegistry;
 use crate::contribution::themes::descriptor::ThemeContributionPoint;
-use crate::pattern::lower_dot;
+use crate::pattern::lower_dot_dash;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedPluginPackage {
@@ -219,7 +219,7 @@ impl PluginPackageLoader {
             .validate_runtime(Some(&wit), &self.contribution_points)?;
         for input in &wit.capability_inputs {
             let capability_id = format!("{}.{}", manifest.id, input.name);
-            if !lower_dot(&capability_id, 3, 128) {
+            if !lower_dot_dash(&capability_id, 3, 128) {
                 return Err(PluginContractError::InvalidCapabilityName(capability_id).into());
             }
         }

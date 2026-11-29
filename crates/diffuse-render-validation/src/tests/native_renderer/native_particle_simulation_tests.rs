@@ -429,11 +429,29 @@ fn physics_and_events_are_workgroup_invariant() {
             report.dispatch_workgroups,
             ((count as i64 + group - 1) / group)
         );
+        device.begin_frame().expect("repeat frame");
+        let mut repeat_commands = CommandBuffer::new();
         let repeat = simulation
-            .prepare(&scene, 0.2, 1.7, &mut CommandBuffer::new())
+            .prepare(&scene, 0.2, 1.7, &mut repeat_commands)
             .expect("repeat prepare");
-        let _ = repeat;
-        let _ = simulation.drain(1);
+        device
+            .submit(&repeat_commands, QueueClass::Graphics, &[], &[], None)
+            .expect("repeat submit");
+        simulation.commit(repeat);
+        device.end_frame();
+        let native = &simulation.entries[&NativeParticleSimulationKey::Anonymous(0)].state;
+        let mut repeated: Vec<_> = native_states(&device, native)
+            .into_iter()
+            .filter(|state| state.position_lifetime.w > 0.0)
+            .collect();
+        repeated.sort_by_key(|state| state.params.z);
+        assert_eq!(actual.len(), repeated.len());
+        for (a, b) in actual.iter().zip(&repeated) {
+            assert_eq!(a.params, b.params);
+            compare4(a.position_lifetime, b.position_lifetime);
+            compare4(a.velocity_age, b.velocity_age);
+        }
+        simulation.drain(1).expect("repeat snapshot");
     }
 }
 
@@ -475,6 +493,10 @@ fn residency_reset_failed_recording_and_bounded_snapshots() {
     batch_a.plan = plan.clone();
     batch_a.particles = vec![particle];
     batch_a.gravity = Float3::ZERO;
+    batch_a.noise_strength = 0.0;
+    batch_a.vector_field_mode = ParticleVectorFieldMode::None;
+    batch_a.force_mode = ParticleForceMode::None;
+    batch_a.collision_mode = ParticleCollisionMode::None;
     batch_a.emitter_entity = Some(a);
     let mut batch_b = batch_a.clone();
     batch_b.emitter_entity = Some(b);

@@ -141,6 +141,11 @@ impl EditorWorkstation {
             .map(|document| document.file.identifier.clone())
     }
 
+    /// The project-relative directory that owns gameplay scripts.
+    pub fn scripts_document_directory(&self) -> Option<String> {
+        self.document_path_for(&self.scripts.manager().scripts_directory_url())
+    }
+
     /// The project-relative tab path for a script, if it lives in the project.
     pub fn document_path_for_script(&self, id: &str) -> Option<String> {
         self.scripts
@@ -154,14 +159,11 @@ impl EditorWorkstation {
     /// The project-relative path of a file or folder inside the project.
     pub fn document_path_for(&self, url: &Path) -> Option<String> {
         let path = PathIdentity::canonical_url(url);
-        let path = path.to_string_lossy();
-        let root = self.root.to_string_lossy();
-        let base = if root.ends_with('/') {
-            root.into_owned()
-        } else {
-            format!("{root}/")
-        };
-        path.strip_prefix(&base).map(str::to_string)
+        let relative = path.strip_prefix(&self.root).ok()?;
+        if relative.as_os_str().is_empty() {
+            return None;
+        }
+        Some(relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"))
     }
 
     /// Adds `NewScript` (numbered when taken) and opens it in a tab.

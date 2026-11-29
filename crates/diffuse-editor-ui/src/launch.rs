@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use cove_graphics::rhi::{Device, DeviceConfig, GraphicsApi};
 use cove_logging::{Level, LogEvent, LogSystem, LogValue, LoggingConfiguration};
-use cove_ui::hosts::desktop::{AppWindowTitleBarStyle, Application, ApplicationCallbacks};
-use cove_ui::hosts::desktop::diagnostics::{devtools, integration};
 use cove_ui::ApplicationConfiguration;
+use cove_ui::hosts::desktop::diagnostics::{devtools, integration};
+use cove_ui::hosts::desktop::{AppWindowTitleBarStyle, Application, ApplicationCallbacks};
 use cove_ui_compose::AnyView;
 use cove_ui_compose::app_storage::{AppStorageDefaults, FileAppStorageStore};
 use diffuse_card_battle::core::battle_state_machine::BattleStateMachine;
@@ -20,8 +20,8 @@ use diffuse_card_battle::rules::battle_command::BattleCommand;
 use diffuse_card_battle::support::battle_hud_snapshot::BattleHUDSnapshot;
 use diffuse_card_battle::support::battle_identifiers::BattlePlayerID;
 use diffuse_card_battle::support::battle_sample_factory::BattleSampleFactory;
-use diffuse_editor_core::rendering::hud::in_game_ui_host::InGameUIHost;
 use diffuse_editor_core::application::editor_application::EditorApplication;
+use diffuse_editor_core::rendering::hud::in_game_ui_host::InGameUIHost;
 use diffuse_editor_core::state::editor_state::PlaybackState;
 use diffuse_intent::invocation::capability_invocation::ConfirmationSeverity;
 
@@ -29,9 +29,9 @@ use crate::hud::battle_hud_model::BattleHUDModel;
 use crate::hud::in_game_battle_hud_view::InGameBattleHUDView;
 use crate::launch_options::EditorAppLaunchOptions;
 use crate::projects::editor_launch_context::EditorLaunchContext;
+use crate::release_install_validator::EditorInstallValidator;
 use crate::root::editor_launch_root::EditorLaunchRoot;
 use crate::root::root_view_factory::persistence_directory;
-use crate::release_install_validator::EditorInstallValidator;
 
 const LOG_TARGET: &str = "com.cove.editor";
 const SIMULATION_STEP: Duration = Duration::from_nanos(16_666_667);
@@ -109,21 +109,39 @@ fn run_desktop(
     options: EditorAppLaunchOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let settings_requested = EditorAppLaunchOptions::settings_requested(arguments);
-    let state_directory = persistence_directory(environment.get("COVE_EDITOR_STATE_DIRECTORY").map(String::as_str))?;
-    AppStorageDefaults::set_store(Arc::new(FileAppStorageStore::new(state_directory.join("app-storage.json"))));
-    let device = Arc::new(Device::make(editor_render_configuration(arguments, environment, options.backend_config)?)?);
+    let state_directory = persistence_directory(
+        environment
+            .get("COVE_EDITOR_STATE_DIRECTORY")
+            .map(String::as_str),
+    )?;
+    AppStorageDefaults::set_store(Arc::new(FileAppStorageStore::new(
+        state_directory.join("app-storage.json"),
+    )));
+    let device = Arc::new(Device::make(editor_render_configuration(
+        arguments,
+        environment,
+        options.backend_config,
+    )?)?);
     let in_game_ui = InGameUIHost::new(device.clone())?;
-    if environment.get("COVE_EDITOR_SAMPLE_HUD").is_some_and(|value| value == "1") {
+    if environment
+        .get("COVE_EDITOR_SAMPLE_HUD")
+        .is_some_and(|value| value == "1")
+    {
         let battle = BattleStateMachine::reduce(
             &BattleSampleFactory::make_three_kingdoms_duel(),
             &BattleCommand::StartPlayerTurn { draw_count: 4 },
         );
         if let Some(snapshot) = BattleHUDSnapshot::make(&battle, &BattlePlayerID::player()) {
-            in_game_ui.set_root_view(InGameBattleHUDView::new(Rc::new(BattleHUDModel::new(snapshot))));
+            in_game_ui.set_root_view(InGameBattleHUDView::new(Rc::new(BattleHUDModel::new(
+                snapshot,
+            ))));
         }
     }
     let context = EditorLaunchContext::new(
-        device.clone(), in_game_ui, state_directory, settings_requested,
+        device.clone(),
+        in_game_ui,
+        state_directory,
+        settings_requested,
         EditorAppLaunchOptions::watch_plugin_packages_requested(arguments, environment),
         EditorAppLaunchOptions::review_plugin_path(arguments),
     );
@@ -168,9 +186,14 @@ fn editor_render_configuration(
     mut config: DeviceConfig,
 ) -> Result<DeviceConfig, Box<dyn std::error::Error>> {
     let requested = match arguments.iter().position(|value| value == "--renderer") {
-        Some(index) => arguments.get(index + 1).map(String::as_str)
+        Some(index) => arguments
+            .get(index + 1)
+            .map(String::as_str)
             .ok_or("--renderer requires native, metal, vulkan, or dx12.")?,
-        None => environment.get("COVE_RENDERER").map(String::as_str).unwrap_or("native"),
+        None => environment
+            .get("COVE_RENDERER")
+            .map(String::as_str)
+            .unwrap_or("native"),
     };
     let api = match requested.to_ascii_lowercase().as_str() {
         "native" => return Ok(config),

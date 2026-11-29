@@ -8,7 +8,7 @@ use crate::contract::host_permissions::PluginHostPermissions;
 use crate::contract::plugin_manifest::PluginManifestValidationError;
 use crate::contract::resources::PluginResource;
 use crate::contribution::registry::{ContributionPointSpec, ContributionValidation};
-use crate::pattern::lower_dot;
+use crate::pattern::lower_dot_dash;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +51,7 @@ impl ContributionPointSpec for ThemeContributionPoint {
         descriptor: &ThemeContribution,
         _host: &PluginHostPermissions,
     ) -> Result<(), PluginManifestValidationError> {
-        if !(lower_dot(&descriptor.id, 3, 64)
+        if !(lower_dot_dash(&descriptor.id, 3, 64)
             && ContributionValidation::title(&descriptor.title)
             && ["light", "dark", "dual"].contains(&descriptor.appearance.as_str())
             && PluginResource::is_valid_path(&descriptor.path))

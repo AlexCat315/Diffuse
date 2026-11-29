@@ -10,12 +10,10 @@ use cove_system::paths::PathIdentity;
 use cove_system::tool_locator::{ProcessEnvironment, ToolLocator};
 use diffuse_plugin::contribution::processes::systems::VersionControlContribution;
 use diffuse_plugin::plugin_authorization::PluginAuthorizationRecord;
-use diffuse_plugin::processes::contract::{PluginProcessContext, PluginProcessError};
+use diffuse_plugin::processes::contract::PluginProcessContext;
 
 use crate::application::editor_application::EditorApplication;
 use crate::contributions::runtime_access::PluginRuntimeAccess;
-use crate::scripting::dynamic::dynamic_script_manager::DynamicScriptManager;
-use crate::scripting::toolchain::resolution::SwiftToolchainResolver;
 use crate::version_control::providers::VersionControlProvider;
 
 impl EditorApplication {
@@ -25,10 +23,9 @@ impl EditorApplication {
     pub fn plugin_process_context(
         &self,
         authorization: &PluginAuthorizationRecord,
-    ) -> Result<PluginProcessContext, PluginProcessError> {
+    ) -> PluginProcessContext {
         Self::build_plugin_process_context(
             &self.project_directory,
-            self.workstation.scripts.manager(),
             &self.plugin_session.runtime,
             authorization,
         )
@@ -36,10 +33,9 @@ impl EditorApplication {
 
     pub(super) fn build_plugin_process_context(
         project_directory: &str,
-        scripts: &DynamicScriptManager,
         runtime: &PluginRuntimeAccess,
         authorization: &PluginAuthorizationRecord,
-    ) -> Result<PluginProcessContext, PluginProcessError> {
+    ) -> PluginProcessContext {
         let permissions = &authorization.host;
         let root = PathIdentity::canonical_url(Path::new(project_directory));
         let mut context = PluginProcessContext::new(root.clone());
@@ -81,36 +77,21 @@ impl EditorApplication {
                 Some(url)
             })
             .collect();
+        let joined = directories
+            .iter()
+            .map(|directory| directory.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(&separator.to_string());
+        let search = ProcessEnvironment::setting(&joined, "PATH", &environment);
         for rule in &permissions.processes {
-            if rule.command == "sourcekit-lsp" {
-                let configured = scripts
-                    .swift_toolchain()
-                    .map(|toolchain| toolchain.language_server_url);
-                let executable = match configured {
-                    Some(executable) => executable,
-                    None => SwiftToolchainResolver::resolve_default()
-                        .map(|toolchain| toolchain.language_server_url)
-                        .map_err(|_| PluginProcessError::CommandNotBound(rule.command.clone()))?,
-                };
-                if PathIdentity::contains(&executable, &root, true) {
-                    return Err(PluginProcessError::CommandNotBound(rule.command.clone()));
-                }
+            if let Some(executable) = ToolLocator::executable(&rule.command, &search)
+                && !PathIdentity::contains(&executable, &root, true)
+            {
                 context.executables.insert(rule.command.clone(), executable);
-                continue;
-            }
-            let joined = directories
-                .iter()
-                .map(|directory| directory.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join(&separator.to_string());
-            let search = ProcessEnvironment::setting(&joined, "PATH", &environment);
-            match ToolLocator::executable(&rule.command, &search) {
-                Some(executable) if !PathIdentity::contains(&executable, &root, true) => {
-                    context.executables.insert(rule.command.clone(), executable);
-                }
-                _ => return Err(PluginProcessError::CommandNotBound(rule.command.clone())),
             }
         }
-        Ok(context)
+        // The process service rejects calls to unbound tools. Other capabilities
+        // in the same package can run before a tool is installed.
+        context
     }
 }

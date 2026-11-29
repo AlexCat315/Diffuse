@@ -145,6 +145,10 @@ impl PluginManager {
             .collect()
     }
 
+    pub fn active_binding(&self, id: &str) -> Option<PluginExecutionBinding> {
+        self.lock_state().entries.get(id)?.binding.clone()
+    }
+
     pub fn active_bindings(&self) -> BTreeMap<String, PluginExecutionBinding> {
         self.lock_state()
             .entries

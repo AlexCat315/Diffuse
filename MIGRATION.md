@@ -1276,14 +1276,42 @@ Swift 版中 Diffuse 已经复用 Cove 的公共层：`CapabilityRuntime` 以 `@
 | 2026-11-28 | 批次 383 | diffuse-editor-ui（场景文件选择和战斗 HUD） | 2 | 277 | 场景文件选择走 Cove 窗口原生对话框，播放时禁用，选中的文件继续走现有的未保存审核。战斗 HUD 保留对手与玩家状态、手牌、技能、能量槽，使用 `Observed` 订阅模型。视图挂载后的状态更新测试和场景文件分发测试通过，编辑器 UI 全部 69 项通过。 |
 | 2026-11-28 | 批次 383 语义记录 | — | — | — | 原生文件选择走 `AppDisplayHandleHolder::current().request_open_file`，Web 宿主走 `FilePicker`。`InGameBattleHUDView::new(Rc<BattleHUDModel>)` 注册 `Observed::dynamic_field`。视图已可交给 `InGameUIHost::set_root_view`，桌面 sample HUD 的启动接线依赖窗口入口。 |
 
+| 2026-11-28 | 批次 384 | diffuse-editor-ui、diffuse-editor-core（桌面启动、视口和原生菜单） | 5 | 513 | `EditorLaunchRoot`、`UnsavedChangesDialog`、`EditorViewportWorkspacePanel`、原生菜单投影及其五条测试迁移。Cove 桌面宿主恢复项目并驱动原生窗口、渲染、MCP 和关闭审核。游戏预览根据可见画幅映射输入，场景和游戏共用原生设备。工作区 `cargo check --locked --workspace --all-targets` 通过，编辑器 UI 75 项通过，macOS Metal 实机加载 Crystal Rush 并在空闲窗口通过 MCP 读取场景。 |
+| 2026-11-28 | 批次 384 语义记录 | — | — | — | `Application::run` 接受共享设备和自定义帧回调。后台完成通过一个局部失效回调回到 UI 线程，空闲时也能消费 MCP 和插件监控。原生菜单实时读取是否可执行，文本焦点优先处理撤销与重做。临时项目用于桌面验证。 |
+| 2026-11-28 | 批次 385 | diffuse-render、diffuse-render-validation（原生渲染对等性） | — | — | 修正 HDR 天空、网格和粒子合成的附件加载语义。视口缩容保留跨帧计时，现存图像仍可读取。粒子准备通过共享所有权保留已提交缓冲区，GPU 提交后才更新驻留状态。恢复 Swift 测试的重复模拟和逐元素比对。启用原生着色器资源后 Metal 渲染验证 49 项通过。macOS 桌面截图确认场景网格和示例战斗 HUD 已显示。 |
+| 2026-11-28 | 批次 386 | diffuse-editor-ui（内容切换、侧栏和布局） | 3 | 227 | 迁移 `EditorWorkspaceDefaults`、`EditorContentFollower` 和 `EditorSidebar`。工作台跟随激活内容，保留独立的侧栏选择，侧栏按钮可折叠与展开。原生菜单和核心面板导航接入 Cove 布局控制器。工作区全目标编译与 81 项编辑器 UI 测试通过，macOS 实机验证代码、大纲、折叠动作和重启后的布局恢复。 |
+| 2026-11-28 | 批次 386 语义记录 | — | — | — | 侧栏选择由各项目的 `EditorLaunchBundle` 持有。控制器订阅通过 Cove UI 队列调度内容跟随，避免在命令回调内重借控制器。`WorkspaceLayoutPersistence` 用 Cove 的 `WorkspaceDocument` Codable 映射和 Swift 格式化器写入 `editor_workspace_document.json`，单线程合并 250ms 内的修改，切换和关闭时保存当前布局。 |
+| 2026-11-29 | 批次 387 | diffuse-editor-ui、diffuse-editor-core（终端和输出面板） | 5 | 884 | 迁移项目 Shell、任务输出、控制台、问题与构建输出、脚本诊断行及通知。控制台支持搜索、级别过滤、跟随、复制和清除。macOS 实机验证项目目录中的登录 Shell、切换标签后保留会话、退出重启，以及三个输出视图的切换。编辑器核心 446 项测试、UI 85 项测试与工作区全目标编译通过。 |
+| 2026-11-29 | 批次 387 语义记录 | — | — | — | Cove 终端用各项目已有的 PTY 或 ConPTY 后端。任务线程通过通道转交输出，任务栏在上一任务发出结束事件后释放运行槽位。问题导航按平台路径解析项目内文件，并用 UTF-16 坐标将光标移到对应位置。 |
+| 2026-11-29 | 批次 388 | diffuse-editor-ui（层级模型） | 1 | 161 | 搜索按前序遍历并循环导航。四项层级模型用例覆盖关系、根节点迁移和拖放目标。 |
+| 2026-11-29 | 批次 388A | diffuse-editor-ui（场景层级树） | 1 | 974 | 使用 Cove Tree 连接场景选择、搜索、增删与拖放。重命名、批量操作及锁定均走场景事务。macOS 临时项目验证重命名后场景文件保存了新名称。 |
+| 2026-11-29 | 批次 389 | diffuse-editor-ui（实体引用与复合碰撞体） | 4 | 644 | 注册实体引用和碰撞体字段。碰撞体形状支持几何、资源、局部变换、排序与增删，选择和展开随形状移动。控件注册、类型擦除和形状列表操作的测试通过。 |
+| 2026-11-29 | 批次 390 | diffuse-editor-ui、diffuse-editor-core（属性工作台与文档导航） | 4 | 475 | 接入右侧工作区、场景设置、动画面板、脚本卡片和粒子属性分组。Markdown 大纲使用字形簇定位，文档导航请求有独立序号。声明式大纲及工作台视图对等性验证仍有未完成项。工作区全目标编译通过，编辑器核心 446 项和 UI 97 项测试通过。macOS 验证 Markdown 标题定位后输入并保存。 |
+| 2026-11-29 | 批次 391 | diffuse-editor-ui（粒子编辑控件） | 4 | 1266 | 曲线支持预设、关键帧、数值输入和图形拖动。模块栈支持启用、排序、校验修复与还原。子发射器支持所有规则字段并限制列表可视高度。五种复合控件注册与尺寸测试通过。大文件 InspectorParticleControlsView 单独核对。 |
+
+| 2026-11-29 | 批次 392 | diffuse-editor-ui（文档书写） | 2 | 124 | 迁移文档书写会话与工作台布局链接，接入路径面包屑、软换行、光标统计、Markdown 快捷格式和专注模式。切换文件时保留换行偏好，清空上一个文件的光标与编辑请求。macOS 再次验证点击大纲标题后在目标位置输入并保存。 |
+| 2026-11-29 | 批次 393 | diffuse-editor-ui（版本控制面板和差异标签） | 4 | 748 | 迁移 Git 与 Lore 初始化、工作区变更、历史、提交、分支操作和差异标签。统一差异解析保留新增行、删除行、双侧行号和 Git 说明。插件宿主启动后，macOS 临时 Git 仓库显示真实文件变更和提交历史。 |
+| 2026-11-29 | 批次 394 | diffuse-editor-core、diffuse-editor-ui、diffuse-plugin（插件激活与文档标签） | — | — | 补齐插件运行时解析器，在已授权包的激活事件后同步工作台贡献。文件标签显示未保存状态和保存审核，脚本文档的编辑、保存及诊断跳转共用脚本工作区。工作区全目标编译通过，编辑器核心 446 项、UI 102 项、插件 53 项测试通过。 |
+| 2026-11-29 | 批次 395 | diffuse-editor-core、diffuse-editor-ui（文档插件预览与工作台控件） | 3 | 296 | 迁移文档视图切换、插件视图宿主及全部控件类型。已打开文件的未保存文本可作为预览输入，后台按顺序处理请求，失败时显示原因并保留上次成功的控件树。事件顺序、输入快照和失败后保留内容的回归测试通过。 |
+| 2026-11-29 | 批次 395A | diffuse-editor-core（版本控制并发和路径） | — | — | 差异读取移到后台线程，版本控制进程调用期间允许视图读取状态。父级仓库路径按路径组件转为项目内相对路径，同一文件同时有暂存及未暂存变更时优先显示未暂存状态。临时仓库通过真实 Git 插件返回预期的新增和删除行。 |
+| 2026-11-29 | 批次 396 | diffuse-plugin、diffuse-editor-core（插件标识及工具绑定） | 1 | 52 | 插件、能力、主题和面板标识接受 Swift 正则已允许的连字符。插件绑定从编辑器启动环境查找声明的命令，缺失命令由进程服务在调用时报告。真实插件宿主使用未保存的 Package.resolved 生成依赖预览，在仅提供 Git 的 PATH 下也通过。 |
+| 2026-11-29 | 批次 397 | diffuse-editor-ui、diffuse-editor-core（项目文件树和脚本模板） | 2 | 362 | 文件按目录组织，支持搜索、展开、打开、就地命名、文件状态标记和上下文操作。macOS 实机验证打开嵌套文件、在当前目录新建文档和生成 Rust 脚本。默认脚本以 Rust 2024 编译为动态库并导出脚本 ABI。 |
+| 2026-11-29 | 批次 398 | diffuse-editor-ui、diffuse-editor-core（共享编辑面与文档格式化） | — | — | 移出共享编辑面并连接 Alt+Shift+F 插件格式化，后台响应只替换本次格式化的源文本。真实 Bun 插件验证能力返回和大小限制，回归测试验证期间的手工编辑得到保留。语法高亮与折叠仍待迁移。 |
+
 ## 10. 已知问题与需要用户确认的事项
 
-- **编辑器入口（批次 382）**：`Launch.swift` 的无界面和安装校验分支已迁移。默认图形启动、脚本编辑器演示、项目窗口和 HUD 接线仍在清单中。插件宿主回调、安装恢复及替换授权流程还需继续处理。插件安装资源布局及 Linux、Windows 实机运行留待对应门禁。
+- **编辑器入口（批次 382–386）**：无界面、安装校验和默认图形启动已接线。脚本编辑器演示、完整工作台面板、插件宿主回调、安装恢复及替换授权流程仍待迁移。Cove 的桌面失效和诊断实例缺口见 [G15、G16](.migration/cove-gaps.md#g15-desktop-appdisplayhandle-display-requests-are-not-drained-by-the-host)。本批桌面实机验证覆盖 macOS Metal，Linux Vulkan 和 Windows DX12 仍待实机验证。
+- **旧工作台布局（批次 386）**：旧文件含有当前未注册的面板时，在内存恢复可用面板并保留原文件，等面板接线完成后再解除保存限制。已验证 Codable 结构、无效引用隔离、部分注册下保留原字节和保存后重启恢复。Swift 布局黄金文件仍待采集，部分工作台和活动栏组件仍待迁移。
+- **控制台剪贴板（批次 387）**：Cove 公开写入接口没有可用性或成功返回值，桌面窗口安装后使用已注册的剪贴板写入器。缺口见 [G17](.migration/cove-gaps.md#g17-clipboard-writes-do-not-expose-availability-or-a-result)。任务输出的事件顺序由单元测试覆盖，终端 PTY 的实机验证覆盖 macOS，Windows ConPTY 和 Linux POSIX PTY 仍待实机验证。
+- **层级和文档实机验证（批次 388–390）**：macOS 通过选择、重命名保存和 Markdown 标题跳转。Cove 外部 State 通过 Binding 读入视图，确保正文、标题和查询跟着状态更新。F2 无法通过 Cove DevTools 注入，见 [G18](.migration/cove-gaps.md#g18-devtools-cannot-inject-function-keys)。Linux 与 Windows 实机验证仍待进行。
+- **粒子属性高度（批次 391）**：Cove Rust 的全宽 PropertyGrid 在标题和控件之间保留 6 点间隔。复合控件的行高包含间隔与上下内边距，子发射器卡片预留了标题、数值区、向量区与颜色区的实际高度。控件以自身固有高度绕开 Cove 固定行高误设宽度的问题，见 [G19](.migration/cove-gaps.md#g19-fixed-full-width-property-rows-use-the-row-height-as-width)。
+- **Git 比较实机验证（批次 395A）**：macOS 验证 Git 变更列表与历史。真实 Git 插件的差异读取也已验证。Cove DevTools 在点击差异行前丢失衔接的运行目标，界面点击待复核，见 [G20](.migration/cove-gaps.md#g20-devtools-loses-the-native-target-during-multi-step-native-workflows)。
 - **MCP 传输（批次 382）**：Cove 停止回环监听后，空闲连接由客户端结束。编辑器关闭时清空请求队列并拒绝后续命令。Cove 的连接关闭缺口记为 [G14](.migration/cove-gaps.md#g14-stopping-the-local-agent-server-leaves-accepted-connections-open)。
 
 - **macOS 验证（批次 382）**：`cargo check --locked --workspace --all-targets` 通过。编辑器核心 445 项通过，Metal HUD 图像对等性项在启用着色器资源后失败，同一资源目录下批次 382 之前构建的测试二进制也复现。编辑器 UI 67 项和 MCP 39 项通过。Rust 无界面进程通过 MCP 发现与调用测试，收到 SIGTERM 后执行编辑器关闭流程。单独启动自动确认模式，验证可逆编辑自动应用，破坏性编辑继续等待确认。
 
-- **原生渲染门禁（批次 382–383）**：工作区单元与集成测试在 `diffuse-render-validation` 的 9 项 Metal 验证处停止，运行至失败前累计 1609 项通过。涉及透明排序、粒子、后处理、PBR 和视口缩容。该 crate 本批无源码改动，仍需定位当前 GPU 结果差异。
+- **原生渲染门禁（批次 385）**：此前 `diffuse-render-validation` 的 9 项 Metal 失败已修正，启用真实着色器资源后 49 项通过。天空有深度预通过时加载已写入的深度，关闭深度预通过时显式初始化深度，避免从新分配的纹理中读取未初始化数据。附着资源操作和粒子回滚使用跨平台 RHI，Vulkan、DX12 实机仍待验证。
+- **macOS 工作区门禁（批次 385）**：`cargo test --locked --workspace --lib --bins --tests -- --test-threads=1` 在暂存着色器资源后报告 2569 项通过，包含此前失败的 Metal HUD 对等性测试。`cargo test --locked --workspace --doc` 通过，保留 `diffuse-kernel` 现有的一项忽略示例。`cargo clippy --locked --workspace --all-targets -- -D warnings` 仍有 `xtask` 未接线代码等错误。
 
 - **严格 Clippy（批次 382–383）**：`cargo clippy --locked --workspace --all-targets -- -D warnings` 仍因 `diffuse-plugin-host` 测试类型复杂度、`xtask` 未接线代码与编辑器核心既有告警失败。
 
@@ -1384,7 +1412,7 @@ Swift 版中 Diffuse 已经复用 Cove 的公共层：`CapabilityRuntime` 以 `@
 - **D3D12 后端在后处理场景下设备移除（未修复，非本批测试移植引入）**：启用 `ssao` 的帧提交即返回 `D3D12 call failed with HRESULT 0x887A0005`（`DXGI_ERROR_DEVICE_REMOVED`），`stylized`（outline + ink_paper_post）同样触发；Vulkan 与 Metal 产物正常。用既有探针可独立复现：`COVE_RESOURCE_PATH=<含 DiffuseRuntime_RenderBackend.bundle 的目录> cargo run -p diffuse-render-validation --bin native_rhi_pass_probe -- --scene post --width 192 --height 128 --frames 3 --warmup 1 --repeats 1 --backends dx12`。因此 `render_backend_gpu_smoke_tests` 的 `post`/`stylized` 场景在 Windows 默认 D3D12 设备上无法通过，需定位 SSAO/ink paper 管线在 D3D12 的绑定或屏障问题；该用例本身按 `COVE_RUN_GPU_SMOKE_TESTS=1` 门控，不影响常规门禁。
 - **`NativeGridSurfaceTests`（macOS 窗口表面）标记 blocked**：该 Swift 文件整体包在 `#if canImport(AppKit) && canImport(Metal)` 里，测试用 `NSApplication`/`NSWindow`/`CAMetalLayer` 驱动 `NativeRenderer(surface: .metalLayer(...))` 与 `NativeGridRenderer` 的呈现/缩放。Rust 侧要复刻必须创建 AppKit 窗口与 `CAMetalLayer`，而 Cove 的同类测试依赖 `objc2`/`objc2-quartz-core` 开发依赖；workspace 当前没有这两个 crate，按 §2 需先登记并取得用户确认。已把清单该行标 `blocked`（`blocked_by` 记录原因），Rust 占位文件保持为空；其余 18 个 NativeRendererTests 不受影响（视口表面测试已改为后端无关实现并通过）。
 - **`TreeSitterBridge`（D1 语法桥）标记 blocked**：Swift 文件 `private import CTreeSitter/CTreeSitterSwift`，Rust 侧按 D1 需要 vendored **tree-sitter-rust** 语法与手写的 `api.h` FFI（批次 86 §9 已记录该前置缺失；全仓只有 tree-sitter/tree-sitter-swift，且不是 Rust 语法）。workspace 没有 tree-sitter-rust 源码或 crate，按 §2 需用户确认后再补依赖；清单该行已标 `blocked`。`EditorUI` 的 `tree_sitter_highlighter` 同样依赖该前置，后续随 D1 语法方案一并处理。
-- **正则引擎缺失（`Analysis.swift` 阻塞）**：EditorUI 的声明式大纲规则使用 `NSRegularExpression`（`LanguageOutlineRule.pattern`）。workspace 没有 `regex` crate，按 §2 新增第三方依赖需用户确认；在此之前 `DocumentHeading::parse(_:rules:)` 无法完整实现，`Analysis.swift` 与 `WritingTests.swift` 的 3 个用例保持 `blocked`/`pending`。
+- **声明式大纲（批次 390，等待依赖批准）**：`Analysis.swift` 的 Markdown 标题和统计已迁移，现有四项书写用例通过。`Cargo.lock` 已经通过 bindgen 锁定 `regex 1.13.1`。已申请让 `diffuse-editor-ui` 直接使用该锁定版本，以实现语言插件贡献的 `LanguageOutlineRule.pattern`。批准前保留其 `blocked` 状态。
 - **`diffuse-android` 的 serde 依赖（4 个叶子文件阻塞）**：`Content/Inspection.swift`、`Content/InputSnapshot.swift`、`Validation/Counter/Typography.swift`、`Validation/Showcase.swift` 需要 `serde`/`serde_json` 作为该 crate 的直接依赖（workspace 已固定版本），且依赖 `content/scene.rs` 的 `Bounds`/`HostedScene`/`TypographyDriver`；在依赖声明与 scene.rs 落地前保持 `blocked`。
 - **CrystalRush（批次 364）**：示例 Rust crate 与导出玩法测试已通过。编辑器中新建 CrystalRush 项目的模板仍需迁移到 Rust，并在打包资源下验证。
 - **editor-ui 测试的第二层阻塞**：`EditorNativeMenuTests`（命令目录/分发器）、`CommitOnBlurTextFieldTests`（失焦提交组件）、`InspectorLayoutTests`（碰撞体形状编辑器 + `WorkbenchUITestSupport`）、`NavigationAndServerStatusTests`（`EditorApplication`/视口菜单/语言服务状态）均依赖尚未迁移的 editor-ui/editor-core 生产模型；对应生产文件落地后应移除 `blocked` 并补齐剩余用例。

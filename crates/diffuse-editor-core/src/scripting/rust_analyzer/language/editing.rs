@@ -202,7 +202,7 @@ impl ScriptSemanticResponse {
 }
 
 /// `URL(string: uri)?.isFileURL == true` → path; `None` for anything else.
-fn file_url_path(uri: &str) -> Option<PathBuf> {
+pub fn file_url_path(uri: &str) -> Option<PathBuf> {
     if !uri
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))

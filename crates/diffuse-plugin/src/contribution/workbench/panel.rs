@@ -12,7 +12,7 @@ use crate::contract::plugin_contract::PluginContract;
 use crate::contract::plugin_manifest::PluginManifestValidationError;
 use crate::contribution::registry::{ContributionPointSpec, ContributionValidation};
 use crate::contribution::workbench::view::view_input_type;
-use crate::pattern::{icon, lower_dot};
+use crate::pattern::{icon, lower_dot_dash};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelContent {
@@ -115,7 +115,7 @@ impl ContributionPointSpec for PanelContributionPoint {
             let slot = panel.slot.clone().unwrap_or_else(|| "trailing".to_string());
             if !(panel.surface.is_none()
                 && ["leading", "trailing", "bottom"].contains(&slot.as_str())
-                && lower_dot(target, 3, 128))
+                && lower_dot_dash(target, 3, 128))
             {
                 return Err(PluginManifestValidationError::InvalidContribution(
                     Self::ID.to_string(),

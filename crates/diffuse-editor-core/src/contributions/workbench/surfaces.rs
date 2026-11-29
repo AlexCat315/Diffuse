@@ -5,21 +5,15 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use diffuse_plugin::PluginError;
-use diffuse_plugin::contract::plugin_json::PluginJSON;
 use diffuse_plugin::contract::plugin_package::ValidatedPluginPackage;
 use diffuse_plugin::contribution::catalog::ContributionSnapshot;
-use diffuse_plugin::contribution::workbench::view::{PluginViewResult, UIEffect, UIEvent};
+use diffuse_plugin::contribution::workbench::view::UIEffect;
 
 use crate::application::plugins::ui_queue::PluginUIQueue;
 use crate::contributions::workbench::contributed::WorkbenchCatalog;
-use crate::contributions::workbench::view_session::{PluginContentSource, PluginViewSession};
-
-pub type PluginViewInvoke = Arc<
-    dyn Fn(Option<&PluginJSON>, Option<&UIEvent>) -> Result<PluginViewResult, PluginError>
-        + Send
-        + Sync,
->;
+use crate::contributions::workbench::view_session::{
+    PluginContentSource, PluginViewInvoke, PluginViewSession,
+};
 
 /// The workbench domain of one editor session: its catalog, the content
 /// packages describe for it and the shell to tell when it changes. Views
@@ -28,6 +22,7 @@ pub type PluginViewInvoke = Arc<
 pub struct WorkbenchSession {
     pub ui_queue: Arc<PluginUIQueue>,
     catalog: Mutex<WorkbenchCatalog>,
+    catalog_generation: AtomicU64,
     revisions: Mutex<Vec<u64>>,
     sessions: Mutex<BTreeMap<String, Arc<PluginViewSession>>>,
     on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -41,6 +36,7 @@ impl WorkbenchSession {
         WorkbenchSession {
             ui_queue: Arc::new(PluginUIQueue::new()),
             catalog: Mutex::new(WorkbenchCatalog::empty()),
+            catalog_generation: AtomicU64::new(0),
             revisions: Mutex::new(Vec::new()),
             sessions: Mutex::new(BTreeMap::new()),
             on_change: Mutex::new(None),
@@ -48,6 +44,10 @@ impl WorkbenchSession {
             observers: Mutex::new(BTreeMap::new()),
             next_observer: AtomicU64::new(0),
         }
+    }
+
+    pub fn catalog_generation(&self) -> u64 {
+        self.catalog_generation.load(Ordering::Acquire)
     }
 
     pub fn catalog(&self) -> WorkbenchCatalog {
@@ -108,6 +108,7 @@ impl WorkbenchSession {
                 return;
             }
             *current = catalog.clone();
+            self.catalog_generation.fetch_add(1, Ordering::Release);
         }
         let stale: Vec<Arc<PluginViewSession>> = {
             let mut sessions = self
@@ -194,6 +195,20 @@ impl WorkbenchSession {
         };
         for session in sessions {
             session.cancel();
+        }
+    }
+
+    pub(crate) fn notify(&self, text: &str, is_error: bool) -> bool {
+        let handler = self
+            .notify
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(handler) = handler {
+            handler(text, is_error);
+            true
+        } else {
+            false
         }
     }
 

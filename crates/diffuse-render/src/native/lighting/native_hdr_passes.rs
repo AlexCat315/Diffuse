@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use cove_graphics::rhi::{
-    BindingResource, BindingSetEntry, CommandBuffer, DepthStencilState, Device, RhiResult, Sampler,
+    BindingResource, BindingSetEntry, ColorLoadAction, CommandBuffer, DepthLoadAction,
+    DepthStencilState, Device, RenderColorTarget, RenderDepthTarget, RhiResult, Sampler,
     SamplerAddressMode, SamplerDescriptor, SamplerFilter, SamplerMipFilter, Texture, TextureFormat,
 };
 use diffuse_math::simd::simd_compat::{Float4, simd_inverse};
@@ -90,8 +91,14 @@ impl NativeHDRPasses {
         };
         self.sky.encode(
             packet.drawable_size,
-            cove_graphics::rhi::RenderColorTarget::clearing(hdr, [0.01, 0.01, 0.02, 1.0]),
-            Some(cove_graphics::rhi::RenderDepthTarget::new(depth)),
+            RenderColorTarget::clearing(hdr, [0.01, 0.01, 0.02, 1.0]),
+            Some(RenderDepthTarget::new(depth).with_load_action(
+                if packet.render_settings.shading.depth_prepass {
+                    DepthLoadAction::Load
+                } else {
+                    DepthLoadAction::Clear(1.0)
+                },
+            )),
             vec![BindingSetEntry::new(
                 0,
                 NativeUniformUpload::binding(uniforms, &self.device)?,
@@ -109,8 +116,11 @@ impl NativeHDRPasses {
     ) -> RhiResult<()> {
         self.grid.encode(
             packet,
-            cove_graphics::rhi::RenderColorTarget::new(hdr),
-            cove_graphics::rhi::RenderDepthTarget::new(depth),
+            RenderColorTarget {
+                load_action: ColorLoadAction::Load,
+                ..RenderColorTarget::new(hdr)
+            },
+            RenderDepthTarget::new(depth).with_load_action(DepthLoadAction::Load),
             commands,
         )
     }
@@ -130,7 +140,7 @@ impl NativeHDRPasses {
         let frame = PostEffectUniforms::frame(size, capacity);
         self.tone.encode(
             size,
-            cove_graphics::rhi::RenderColorTarget::clearing(output, [0.0, 0.0, 0.0, 1.0]),
+            RenderColorTarget::clearing(output, [0.0, 0.0, 0.0, 1.0]),
             None,
             vec![
                 BindingSetEntry::new(0, BindingResource::Sampler(self.sampler)),

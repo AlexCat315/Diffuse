@@ -283,13 +283,20 @@ impl EditorTasks {
     }
 
     fn begin(self: &Arc<Self>, kind: TaskKind, subject: Option<String>) {
-        if self.snapshot().run.is_some_and(|run| run.is_running) {
-            return;
-        }
         let providers = self.plugins.runtime.task_providers();
         let Some(provider) = TaskProvider::provider_for(&self.root, &providers).cloned() else {
             return;
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = self.lock();
+            if state.runner.is_some() {
+                return;
+            }
+            // Keep the slot reserved through the Finished event so the next
+            // Started event cannot overtake it on the terminal's mailbox.
+            state.runner = Some(cancel.clone());
+        }
         self.publish(|snapshot| {
             snapshot.run = Some(TaskRun::new(kind, subject.clone()));
             if kind != TaskKind::Run {
@@ -313,12 +320,10 @@ impl EditorTasks {
             .iter()
             .map(|test| test.id.clone())
             .collect();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.lock().runner = Some(cancel.clone());
         let tasks = Arc::downgrade(self);
         let plugins = self.plugins.clone();
         let root = self.root.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("editor-task-runner".to_string())
             .spawn(move || {
                 let mut operation = serde_json::Map::new();
@@ -386,8 +391,10 @@ impl EditorTasks {
                 if let Some(tasks) = tasks.upgrade() {
                     tasks.finish(kind, report, failure);
                 }
-            })
-            .ok();
+            });
+        if let Err(error) = worker {
+            self.finish(kind, None, Some(error.to_string()));
+        }
     }
 
     fn finish(
@@ -431,11 +438,7 @@ impl EditorTasks {
 
     /// Where a problem's file is: absolute, or relative to the project folder.
     pub fn url_of(&self, problem: &TaskProblem) -> PathBuf {
-        if problem.file.starts_with('/') {
-            PathBuf::from(&problem.file)
-        } else {
-            self.root.join(&problem.file)
-        }
+        self.root.join(&problem.file)
     }
 
     fn publish(&self, change: impl FnOnce(&mut TaskSnapshot)) {

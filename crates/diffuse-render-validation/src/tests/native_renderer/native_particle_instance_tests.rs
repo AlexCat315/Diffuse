@@ -653,14 +653,19 @@ fn simulated_particles_mixed_draw_and_post_parity() {
                 .buffer;
             let expected_instances: Vec<GPUParticleInstance> =
                 read_structs(&reference.device, other_source, count);
-            let differing = actual_instances
+            let mut differing = actual_instances
                 .iter()
                 .zip(expected_instances.iter())
-                .filter(|(actual, target)| {
-                    !actual_instances_match(floats_of(actual), floats_of(target))
-                })
-                .count();
-            assert_eq!(differing, 0, "frame {frame} converted instances");
+                .enumerate()
+                .filter(|(_, (actual, target))| {
+                    !actual_instances_match(floats_of(*actual), floats_of(*target))
+                });
+            if let Some((index, (actual, expected))) = differing.next() {
+                panic!(
+                    "frame {frame}: {} converted instances differ; first at {index}: actual {actual:?}, expected {expected:?}",
+                    1 + differing.count(),
+                );
+            }
 
             for emitter in [11_u64, 22] {
                 let key = NativeParticleSimulationKey::Emitter(emitter);
@@ -687,8 +692,8 @@ fn simulated_particles_mixed_draw_and_post_parity() {
                     .filter(|(actual, target)| {
                         actual.params != target.params
                             || !actual_instances_match(
-                                &floats_of(actual)[..16],
-                                &floats_of(target)[..16],
+                                &floats_of(*actual)[..16],
+                                &floats_of(*target)[..16],
                             )
                     })
                     .count();

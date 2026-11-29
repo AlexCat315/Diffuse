@@ -3,15 +3,13 @@
 use std::rc::Rc;
 
 use cove_platform::InputEvent;
-use cove_ui_compose::modifiers::layout::{FlexExt, PaddingExt};
+use cove_ui_compose::modifiers::layout::{FlexExt, LayoutFrameExt, PaddingExt};
 use cove_ui_compose::primitives::controls::Checkbox;
 use cove_ui_compose::primitives::controls::fields::select::{Select, SelectOption};
 use cove_ui_compose::primitives::text::Text;
 use cove_ui_compose::scene_core::{Align, Binding, FlexDirection, FocusChainHolder, Justify, Wrap};
 use cove_ui_compose::theme::{SemanticColorRef, SemanticFontRef, SemanticStyleViewExt};
-use cove_ui_compose::{
-    AnyView, BoxView, Row, Scancode, Scope, TupleView, VerticalAlignment, View,
-};
+use cove_ui_compose::{AnyView, BoxView, Row, Scancode, Scope, TupleView, VerticalAlignment, View};
 use diffuse_editor_core::application::editor_application::EditorApplication;
 use diffuse_editor_core::assets::asset_catalog::EditorViewportDropTarget;
 use diffuse_editor_core::rendering::viewport::viewport_host::{ViewportHost, ViewportScreenFrame};
@@ -29,10 +27,21 @@ pub struct EditorViewportWorkspacePanel(pub Rc<EditorApplication>);
 
 impl View for EditorViewportWorkspacePanel {
     fn body(&self, _scope: &Scope) -> AnyView {
-        match self.0.store.viewport_mode() {
+        let panel = match self.0.store.viewport_mode() {
             EditorViewportMode::Game => AnyView::new(GamePreviewPanel(self.0.clone()).flex(1.0)),
             EditorViewportMode::Scene => AnyView::new(ViewportPanel(self.0.clone()).flex(1.0)),
-        }
+        };
+        AnyView::new(
+            BoxView::new(
+                FlexDirection::Column,
+                Align::Stretch,
+                Justify::FlexStart,
+                Wrap::NoWrap,
+                0.0,
+                panel,
+            )
+            .frame(None, None, Some(0.0), Some(0.0), None, None),
+        )
     }
 }
 
@@ -87,8 +96,11 @@ impl View for GamePreviewPanel {
                 AnyView::new(
                     Select::new(
                         resolution,
-                        EditorGamePreviewResolution::ALL.into_iter()
-                            .map(|option| SelectOption::new(option, localized(option.title()), true))
+                        EditorGamePreviewResolution::ALL
+                            .into_iter()
+                            .map(|option| {
+                                SelectOption::new(option, localized(option.title()), true)
+                            })
                             .collect(),
                     )
                     .width(180.0),
@@ -96,12 +108,16 @@ impl View for GamePreviewPanel {
                 AnyView::new(Checkbox::from_boolean(hud)),
                 AnyView::new(Text::new(localized("HUD")).semantic_font(SemanticFontRef::caption())),
             ])),
-        ).padding(6.0);
+        )
+        .padding(6.0);
         let mut view = ViewportHost::without_overlay(app.viewport_surface())
             .on_focus_changed(Rc::new({
                 let app = app.clone();
                 move |focused| {
-                    app.store.dispatch(EditorAction::SetGamePreviewFocused(focused));
+                    if app.store.game_preview_focused() != focused {
+                        app.store
+                            .dispatch(EditorAction::SetGamePreviewFocused(focused));
+                    }
                     if !focused {
                         app.enqueue_viewport_input(InputEvent::WindowFocusLost);
                     }
@@ -115,15 +131,24 @@ impl View for GamePreviewPanel {
                 let app = app.clone();
                 move |size| app.set_viewport_drawable_size(size)
             }))
-            .on_screen_frame_change(Rc::new(|frame| EditorViewportDropTarget::set_frame(Some(frame))));
+            .on_screen_frame_change(Rc::new(|frame| {
+                EditorViewportDropTarget::set_frame(Some(frame))
+            }));
         if let Some(aspect) = app.store.game_preview_resolution().aspect_ratio() {
             view = view.content_aspect_ratio(aspect);
         }
         AnyView::new(BoxView::new(
-            FlexDirection::Column, Align::Stretch, Justify::FlexStart, Wrap::NoWrap, 0.0,
+            FlexDirection::Column,
+            Align::Stretch,
+            Justify::FlexStart,
+            Wrap::NoWrap,
+            0.0,
             AnyView::new(TupleView::new(vec![
                 AnyView::new(controls),
-                AnyView::new(view.flex(1.0).semantic_background(SemanticColorRef::surface_sunken())),
+                AnyView::new(
+                    view.flex(1.0)
+                        .semantic_background(SemanticColorRef::surface_sunken()),
+                ),
             ])),
         ))
     }
@@ -145,7 +170,10 @@ fn handle_game_input(app: &EditorApplication, event: InputEvent) {
     if app.store.playback_state() != PlaybackState::Playing || !app.store.game_preview_focused() {
         return;
     }
-    let resolution = app.store.game_preview_resolution().size()
+    let resolution = app
+        .store
+        .game_preview_resolution()
+        .size()
         .unwrap_or_else(|| *app.viewport_drawable_size.borrow());
     let event = match EditorViewportDropTarget::frame() {
         Some(frame) => EditorGamePreviewInput::map(event, frame, Some(resolution)),
@@ -166,9 +194,14 @@ impl EditorGamePreviewInput {
         if frame.width <= 0.0 || frame.height <= 0.0 {
             return event;
         }
-        let (sx, sy) = resolution.map(|size| {
-            (size.width as f32 / frame.width, size.height as f32 / frame.height)
-        }).unwrap_or((1.0, 1.0));
+        let (sx, sy) = resolution
+            .map(|size| {
+                (
+                    size.width as f32 / frame.width,
+                    size.height as f32 / frame.height,
+                )
+            })
+            .unwrap_or((1.0, 1.0));
         let x = |value| (value - frame.x) * sx;
         let y = |value| (value - frame.y) * sy;
         match &mut event {

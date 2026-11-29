@@ -68,3 +68,40 @@ fn line_formats_toggle_every_touched_line() {
     );
     assert_eq!(apply(MarkdownFormat::Heading, "### Title", 2..2).0, "Title");
 }
+
+#[test]
+fn statistics_count_words_including_cjk() {
+    use crate::panels::documents::writing::analysis::DocumentStatistics;
+    let text = "Hello, world!\n\n你好世界 again\n";
+    let stats = DocumentStatistics::new(text, &TextBuffer::from(text));
+    assert_eq!(stats.words, 2 + 4 + 1);
+    assert_eq!(stats.characters, 13 - 1 + 4 + 5);
+    assert_eq!(stats.paragraphs, 2);
+    assert_eq!(stats.reading_minutes(), 1);
+    assert_eq!(DocumentStatistics::default().reading_minutes(), 0);
+}
+
+#[test]
+fn headings_skip_code_fences_and_non_headings() {
+    use crate::panels::documents::writing::analysis::DocumentHeading;
+    let text = "# Title\r\n👩‍💻 intro\n\x60\x60\x60\n# not a heading\n\x60\x60\x60\n## Part ##\n#hashtag\n    # indented code\n### Detail";
+    let headings = DocumentHeading::markdown(text, &TextBuffer::from(text));
+    assert_eq!(
+        headings
+            .iter()
+            .map(|heading| heading.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Title", "Part", "Detail"]
+    );
+    assert_eq!(
+        headings
+            .iter()
+            .map(|heading| heading.level)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(
+        headings[1].character_index,
+        TextBuffer::from(text.split("## Part").next().unwrap()).character_count()
+    );
+}

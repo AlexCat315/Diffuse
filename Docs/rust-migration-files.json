@@ -550,7 +550,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/application/plugins/document_formatting.rs"
       ],
-      "status": "compiled"
+      "status": "tested",
+      "notes": "真实 Bun 插件验证语言激活、输入字节上限及格式化文本返回"
     },
     {
       "source": "Editor/Sources/EditorCore/Application/Plugins/EditorIntegration.swift",
@@ -672,7 +673,8 @@
         "crates/diffuse-editor-core/src/application/plugins/processes.rs"
       ],
       "d1": "adjust",
-      "status": "compiled"
+      "status": "compiled",
+      "notes": "复用当前平台的可信 PATH 工具查找，缺失的工具仅在被调用时返回错误"
     },
     {
       "source": "Editor/Sources/EditorCore/Application/Plugins/Reload.swift",
@@ -1014,7 +1016,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/contributions/workbench/view_session.rs"
       ],
-      "status": "compiled"
+      "status": "tested",
+      "notes": "回归测试覆盖真实队列顺序、事件值、渲染状态和失败后保留上次成功的树"
     },
     {
       "source": "Editor/Sources/EditorCore/Diagnostics/Formatting.swift",
@@ -2995,7 +2998,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/console/console_panel.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Console/EditorOutputPanel.swift",
@@ -3007,7 +3010,7 @@
         "crates/diffuse-editor-ui/src/panels/console/editor_output_panel.rs"
       ],
       "d1": "adjust",
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Console/ProblemSummary.swift",
@@ -3029,7 +3032,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/details.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Scene properties and file outline follow the workbench content."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/DeveloperTools/Debugger/ConsoleDiagnosticsView.swift",
@@ -3238,7 +3242,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/documents/comparison.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "统一差异解析覆盖双侧行号、增删和 Git 说明，真实 Git 插件在临时仓库返回预期差异，macOS 面板点击待复核"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Documents/EditingSurface.swift",
@@ -3271,7 +3276,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/documents/files.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "文件树缓存和祖先展开有回归测试，macOS 打开嵌套文件、新建文档和脚本通过，重命名待界面复核"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Documents/Kind.swift",
@@ -3326,7 +3332,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/documents/views.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "在纯文本编辑与已授权包贡献的文档视图间切换，共用当前文档及写作会话"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Documents/Writing/Analysis.swift",
@@ -3338,7 +3345,8 @@
         "crates/diffuse-editor-ui/src/panels/documents/writing/analysis.rs"
       ],
       "status": "blocked",
-      "blocked_by": "P1: declarative outline rules need a regex engine; no regex crate exists in the workspace (§10)"
+      "blocked_by": "P1: regex 1.13.1 is present transitively in Cargo.lock; consuming it from diffuse-editor-ui awaits approval under MIGRATION.md §10",
+      "notes": "Markdown ATX headings and grapheme-based statistics are implemented and tested. Contributed regex headings await direct dependency approval in MIGRATION.md §10."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Documents/Writing/Bar.swift",
@@ -3360,7 +3368,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/documents/writing/bridge.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "文件切换、字形簇选择和编辑请求测试通过，macOS 大纲跳转后可编辑并保存"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Documents/Writing/Formatting.swift",
@@ -3382,7 +3391,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/documents/writing/outline.rs"
       ],
-      "status": "pending"
+      "status": "pending",
+      "notes": "Markdown headings, statistics, search and reveal are implemented. Contributed language rules depend on Analysis.swift."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Hierarchy/HierarchyPanel.swift",
@@ -3393,7 +3403,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/hierarchy/hierarchy_panel.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Production tree uses Cove multi-selection, search, row actions, rename and drag transactions. Native gesture coverage remains partial."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Hierarchy/HierarchyPanelModel.swift",
@@ -3404,7 +3415,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/hierarchy/hierarchy_panel_model.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Search, navigation, descendants and drop destinations covered by EditorPanelWorkflowTests."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/ComponentMenu.swift",
@@ -3426,7 +3438,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/controls/built_in_controls.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "All five built-in controls resolve in the Rust registry test."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Controls/EntityControls.swift",
@@ -3437,7 +3450,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/controls/entity_controls.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Entity reference resolves name and ID and provides a missing-reference fallback."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Controls/FieldControlRegistry.swift",
@@ -3448,7 +3462,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/controls/field_control_registry.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Typed erasure, layout metrics and duplicate/replacement lifecycle are covered by InspectorFieldControlsTests."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Controls/ParticleControls.swift",
@@ -3459,7 +3474,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/controls/particle_controls.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Curve, module stack and sub-emitter controls resolve with content-sized row metrics."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Controls/PhysicsControls.swift",
@@ -3470,7 +3486,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/controls/physics_controls.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "The collider control declares full-width intrinsic rows."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/InspectorJSONInput.swift",
@@ -3492,7 +3509,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/inspector_panel.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Scene, animation and scoped properties, selection summary, advanced disclosures, mixed fields, script cards, and editable physics and particle controls are reachable in the workbench. Workbench parity tests remain."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/ParticleControls/InspectorParticleControlsView.swift",
@@ -3503,7 +3521,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/particle_controls/inspector_particle_controls_view.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Curve editing and graph insertion, module repair/reordering/reset and the scrollable sub-emitter authoring form are connected to their typed bindings. Key ordering and metrics covered."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/ParticleControls/InspectorParticlePropertyLayout.swift",
@@ -3514,7 +3533,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/particle_controls/inspector_particle_property_layout.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Twelve groups follow source-field order and preserve default plus user collapse state."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Physics/InspectorColliderShapeInstancesView.swift",
@@ -3525,7 +3545,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/physics/inspector_collider_shape_instances_view.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Compound shape add, reorder, remove and state retention covered with real bindings. Native editing verification is pending."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Scripting/InspectorScriptControls.swift",
@@ -3536,7 +3557,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/inspector/scripting/inspector_script_controls.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Header status follows script workspace revisions. The menu opens source, changes the identifier, resets and removes as allowed by edit policy."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Inspector/Scripting/InspectorScriptSectionLayout.swift",
@@ -3548,7 +3570,8 @@
         "crates/diffuse-editor-ui/src/panels/inspector/scripting/inspector_script_section_layout.rs"
       ],
       "d1": "adjust",
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Per-behavior cards use the actual project file path and retain header controls through search."
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Media/Timeline.swift",
@@ -3570,7 +3593,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/plugins/host.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "观察插件请求状态，在失败时保留上次成功的树和控件值"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Plugins/PluginSurface.swift",
@@ -3592,7 +3616,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/plugins/renderer.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "全部协议控件连接 Cove 原语、表单状态与插件事件，待界面逐项验证"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Rendering/RenderPipelinePanel.swift",
@@ -3713,7 +3738,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/script_editor/diagnostics/diagnostics.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/ScriptEditor/GutterLabels.swift",
@@ -3890,7 +3915,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/script_editor/template.rs"
       ],
-      "status": "written"
+      "status": "tested",
+      "notes": "完成 Rust 2024 脚本模板，macOS 从文件树创建后将源编译为动态库并核对导出"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Shared/CommitOnBlurTextField.swift",
@@ -3923,7 +3949,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/source_control/panel.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "工作区变更和历史在 macOS 临时 Git 仓库中显示，提交、分支和 Lore 操作待实机验证"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/SourceControl/Setup.swift",
@@ -3934,7 +3961,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/source_control/setup.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "Git 和 Lore 初始化入口、工具缺失及操作反馈已接线，待分别验证初始化"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/SourceControl/Toolbar.swift",
@@ -3945,7 +3973,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/source_control/toolbar.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "分支、推拉、刷新、暂存和丢弃操作通过后台线程连接工作区，待完整实机验证"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Tasks/ProjectContents.swift",
@@ -3991,7 +4020,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/terminal/shell.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Viewport/Controls.swift",
@@ -4013,7 +4042,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/viewport/editor_viewport_workspace_panel.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Viewport/Menus.swift",
@@ -4244,7 +4273,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/root/chrome/unsaved_changes_dialog.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Root/EditorLaunchRoot.swift",
@@ -4255,7 +4284,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/root/editor_launch_root.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Root/RootView.swift",
@@ -4288,7 +4317,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/root/workspace/editor_workspace_defaults.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Root/Workspace/Follower.swift",
@@ -4299,7 +4328,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/root/workspace/follower.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Settings/Assistant/Draft.swift",
@@ -4555,7 +4584,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/shell/menu/native.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/Menu/TitleMenu.swift",
@@ -4577,7 +4606,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/shell/notifications.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/Sidebar.swift",
@@ -4588,7 +4617,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/shell/sidebar.rs"
       ],
-      "status": "pending"
+      "status": "written"
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/StatusBar.swift",
@@ -4621,7 +4650,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/shell/workbench_link.rs"
       ],
-      "status": "pending"
+      "status": "compiled",
+      "notes": "弱引用工作区布局控制器，文档专注模式连接最大化和恢复"
     },
     {
       "source": "Editor/Sources/EditorUI/Toolbar/Contributed.swift",
@@ -4897,8 +4927,7 @@
       "rust": [
         "crates/diffuse-editor-ui/src/tests/editor_app/editor_native_menu_tests.rs"
       ],
-      "status": "blocked",
-      "blocked_by": "P1: needs EditorCommandCatalog/menu builder and EditorCommandDispatcher (commands production pending)"
+      "status": "written"
     },
     {
       "source": "Editor/Tests/EditorAppTests/EditorPanelWorkflowTests.swift",
@@ -4909,7 +4938,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/tests/editor_app/editor_panel_workflow_tests.rs"
       ],
-      "status": "pending"
+      "status": "pending",
+      "notes": "Hierarchy, inspector search, console and asset selection cases run. Remaining AI settings and asset ordering cases depend on unported panels."
     },
     {
       "source": "Editor/Tests/EditorAppTests/EditorProductivityWorkflowTests.swift",
@@ -4942,7 +4972,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/tests/editor_app/inspector_field_controls_tests.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "All five controls, bindings, row metrics, duplicate registration and replacement lifecycle are covered."
     },
     {
       "source": "Editor/Tests/EditorAppTests/ParticleModuleStackEditorTests.swift",
@@ -5064,7 +5095,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/tests/editor_app/writing_tests.rs"
       ],
-      "status": "pending"
+      "status": "pending",
+      "notes": "Four writing cases run. The declarative regex test is tied to Analysis.swift."
     },
     {
       "source": "Editor/Tests/EditorCoreTests/AgentProfileTests.swift",

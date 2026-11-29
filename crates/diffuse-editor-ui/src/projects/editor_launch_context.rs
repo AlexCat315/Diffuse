@@ -8,22 +8,29 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::commands::catalog::{EditorCommandCatalog, EditorCommandContext, EditorCommandItem};
+use crate::commands::dispatcher::EditorCommandDispatcher;
+use crate::localization::localized;
+use crate::panels::terminal::shell::EditorTerminal;
+use crate::root::chrome::settings_window_root::EditorSettingsWindowRoot;
+use crate::shell::menu::native::EditorNativeMenuBuilder;
+use crate::shell::notifications::EditorNotifications;
 use cove_graphics::rhi::Device;
-use cove_ui_addons::workspace::{WorkspaceController, WorkspacePanelRegistry};
 use cove_logging::{Level, LogEvent, LogSystem};
 use cove_platform::WindowId;
 use cove_runtime::PlatformEventBridge;
+use cove_runtime::scene::{LocalInvalidationHandle, UIWorkSchedulerHolder};
 use cove_ui::hosts::AppDisplayHandle;
 use cove_ui::hosts::desktop::display::AppAuxiliaryWindowRequest;
-use cove_ui_compose::AnyView;
-use crate::localization::localized;
-use crate::commands::catalog::{EditorCommandCatalog, EditorCommandContext, EditorCommandItem};
-use crate::commands::dispatcher::EditorCommandDispatcher;
-use crate::shell::menu::native::EditorNativeMenuBuilder;
-use crate::root::chrome::settings_window_root::EditorSettingsWindowRoot;
+use cove_ui_addons::workspace::{
+    SubscriptionToken as WorkspaceSubscriptionToken, WorkspaceController, WorkspacePanelID, WorkspacePanelRegistry,
+};
+use cove_ui_compose::{AnyView, State};
 use cove_ui_compose::scene_core::{ObservableObject, ObservablePublisher};
-use cove_runtime::scene::{LocalInvalidationHandle, UIWorkSchedulerHolder};
-use diffuse_editor_core::application::editor_application::{EditorApplication, EditorApplicationOptions};
+use diffuse_editor_core::application::editor_application::{
+    EditorApplication, EditorApplicationOptions,
+};
+use diffuse_editor_core::contributions::workbench::contributed::ContributedPanel;
 use diffuse_editor_core::assets::asset_catalog::EditorViewportDropTarget;
 use diffuse_editor_core::editing::viewport::editor_viewport_frame_drive::EditorViewportFrameDrive;
 use diffuse_editor_core::editing::viewport::editor_viewport_input_controller::EditorViewportInputController;
@@ -39,8 +46,12 @@ use diffuse_editor_core::state::workspace::editor_workbench_state::EditorViewpor
 
 use super::frame_cadence::EditorFrameCadence;
 use super::project_list::EditorProjectList;
-use crate::root::root_view_factory::{EditorShellState, make_workspace_registry};
-use crate::root::workspace::editor_workspace_defaults::EditorWorkspaceDefaults;
+use crate::root::root_view_factory::{
+    EditorShellState, WorkspaceLayoutPersistence, activate_panel, make_workspace_registry,
+    reconciled_workspace_document, sync_contributed_panels,
+};
+use crate::root::workspace::follower::EditorContentFollower;
+use crate::shell::sidebar::EditorSidebar;
 
 type LaunchError = Box<dyn Error>;
 
@@ -61,8 +72,36 @@ pub struct EditorProjectEntry {
 pub struct EditorLaunchBundle {
     pub app: Rc<EditorApplication>,
     pub controller: Rc<RefCell<WorkspaceController>>,
-    pub registry: WorkspacePanelRegistry,
+    pub registry: RefCell<WorkspacePanelRegistry>,
+    pub(crate) registry_revision: State<u64>,
+    contribution_generation: Cell<u64>,
+    contributed_panels: RefCell<BTreeMap<WorkspacePanelID, ContributedPanel>>,
+    pub sidebar: Rc<EditorSidebar>,
+    terminal: Rc<EditorTerminal>,
     window_preferences: Cell<Option<SubscriptionToken>>,
+    content_subscription: WorkspaceSubscriptionToken,
+    layout_subscription: Cell<Option<WorkspaceSubscriptionToken>>,
+}
+
+impl EditorLaunchBundle {
+    fn update_contributed_panels(&self) {
+        let generation = self.app.workbench().catalog_generation();
+        if self.contribution_generation.replace(generation) == generation {
+            return;
+        }
+        let next_document = {
+            let mut registry = self.registry.borrow_mut();
+            if !sync_contributed_panels(&self.app, &mut registry, &mut self.contributed_panels.borrow_mut()) {
+                return;
+            }
+            reconciled_workspace_document(self.controller.borrow().document().clone(), &registry)
+        };
+        let mut controller = self.controller.borrow_mut();
+        if *controller.document() != next_document {
+            controller.replace(next_document);
+        }
+        self.registry_revision.update(|revision| *revision = revision.wrapping_add(1));
+    }
 }
 
 pub struct EditorLaunchContext {
@@ -79,8 +118,9 @@ pub struct EditorLaunchContext {
     frame_cadence: RefCell<EditorFrameCadence>,
     should_expand: Cell<bool>,
     settings_window: Cell<Option<WindowId>>,
-    last_native_menu: RefCell<Option<(String, EditorContent)>>,
+    last_native_menu: RefCell<Option<(String, EditorContent, u64)>>,
     shell_state: RefCell<Option<EditorShellState>>,
+    workspace_layout: WorkspaceLayoutPersistence,
     state_directory: PathBuf,
     watch_plugins: bool,
     review_plugin: RefCell<Option<String>>,
@@ -116,6 +156,7 @@ impl EditorLaunchContext {
             settings_window: Cell::new(None),
             last_native_menu: RefCell::default(),
             shell_state: RefCell::new(shell_state),
+            workspace_layout: WorkspaceLayoutPersistence::new(&state_directory),
             state_directory,
             watch_plugins,
             review_plugin: RefCell::new(review_plugin),
@@ -146,7 +187,8 @@ impl EditorLaunchContext {
     }
 
     pub fn bundle(&self) -> Option<Rc<EditorLaunchBundle>> {
-        self.active_directory().and_then(|path| self.bundle_for(&path))
+        self.active_directory()
+            .and_then(|path| self.bundle_for(&path))
     }
 
     pub fn bundle_for(&self, directory: &str) -> Option<Rc<EditorLaunchBundle>> {
@@ -155,15 +197,21 @@ impl EditorLaunchContext {
 
     fn loaded_bundles(&self) -> Vec<Rc<EditorLaunchBundle>> {
         let mut loaded = self.loaded.borrow().clone();
-        let mut ordered = self.projects.borrow().iter()
-            .filter_map(|entry| loaded.remove(&entry.directory)).collect::<Vec<_>>();
+        let mut ordered = self
+            .projects
+            .borrow()
+            .iter()
+            .filter_map(|entry| loaded.remove(&entry.directory))
+            .collect::<Vec<_>>();
         ordered.extend(loaded.into_values());
         ordered
     }
 
     pub fn restore_projects(self: &Rc<Self>, front: Option<&str>) {
         let saved = EditorProjectList::load();
-        let projects = saved.paths.into_iter()
+        let projects = saved
+            .paths
+            .into_iter()
             .filter(|path| !EditorScratchWorkspace::is_scratch(Path::new(path)))
             .filter_map(|path| EditorProjectLifecycle::inspect(Path::new(&path), false).ok())
             .map(|location| EditorProjectEntry {
@@ -180,7 +228,9 @@ impl EditorLaunchContext {
         }
         let mut candidates = self.projects();
         if let Some(preferred) = saved.active
-            && let Some(index) = candidates.iter().position(|entry| entry.directory == preferred)
+            && let Some(index) = candidates
+                .iter()
+                .position(|entry| entry.directory == preferred)
         {
             candidates.rotate_left(index);
         }
@@ -189,7 +239,9 @@ impl EditorLaunchContext {
                 Ok(()) => break,
                 Err(error) => {
                     self.report_open_error(&entry.directory, &*error);
-                    self.projects.borrow_mut().retain(|project| project.directory != entry.directory);
+                    self.projects
+                        .borrow_mut()
+                        .retain(|project| project.directory != entry.directory);
                 }
             }
         }
@@ -203,7 +255,11 @@ impl EditorLaunchContext {
     pub fn open_project(self: &Rc<Self>, directory: &str) -> Result<(), LaunchError> {
         let location = EditorProjectLifecycle::adopt(Path::new(directory))?;
         let path = location.directory.to_string_lossy().into_owned();
-        if !self.projects.borrow().iter().any(|entry| entry.directory == path)
+        if !self
+            .projects
+            .borrow()
+            .iter()
+            .any(|entry| entry.directory == path)
             && !EditorScratchWorkspace::is_scratch(&location.directory)
         {
             self.projects.borrow_mut().push(EditorProjectEntry {
@@ -213,7 +269,9 @@ impl EditorLaunchContext {
         }
         if let Err(error) = self.activate(&path) {
             if self.bundle_for(&path).is_none() {
-                self.projects.borrow_mut().retain(|entry| entry.directory != path);
+                self.projects
+                    .borrow_mut()
+                    .retain(|entry| entry.directory != path);
             }
             self.persist();
             self.publish();
@@ -227,14 +285,17 @@ impl EditorLaunchContext {
         let Some(display) = display else { return };
         let current = self.active_directory();
         let context = Rc::downgrade(self);
-        display.request_open_folder(current.as_deref(), Box::new(move |path| {
-            if let (Some(context), Some(path)) = (context.upgrade(), path)
-                && let Err(error) = context.open_project(&path)
-            {
-                context.report_open_error(&path, &*error);
-                context.publish();
-            }
-        }));
+        display.request_open_folder(
+            current.as_deref(),
+            Box::new(move |path| {
+                if let (Some(context), Some(path)) = (context.upgrade(), path)
+                    && let Err(error) = context.open_project(&path)
+                {
+                    context.report_open_error(&path, &*error);
+                    context.publish();
+                }
+            }),
+        );
     }
 
     pub fn open_scratch_workspace(self: &Rc<Self>) -> bool {
@@ -251,21 +312,28 @@ impl EditorLaunchContext {
     }
 
     pub fn activate(self: &Rc<Self>, directory: &str) -> Result<(), LaunchError> {
+        let previous = self.bundle();
+        if let Some(previous) = &previous {
+            if previous.app.project_directory == directory {
+                return Ok(());
+            }
+            self.save_workspace_layout(previous);
+        }
         let next = match self.bundle_for(directory) {
             Some(bundle) => bundle,
             None => {
                 let bundle = self.make_bundle(directory)?;
-                self.loaded.borrow_mut().insert(directory.to_owned(), bundle.clone());
+                self.loaded
+                    .borrow_mut()
+                    .insert(directory.to_owned(), bundle.clone());
                 bundle
             }
         };
-        let previous = self.bundle();
-        if previous.as_ref().is_some_and(|bundle| Rc::ptr_eq(bundle, &next)) {
-            return Ok(());
-        }
         if let Some(previous) = previous {
             previous.app.stop_mcp_bridge();
-            previous.app.enqueue_viewport_input(cove_platform::InputEvent::WindowFocusLost);
+            previous
+                .app
+                .enqueue_viewport_input(cove_platform::InputEvent::WindowFocusLost);
         }
         if let Some(window) = self.settings_window.take()
             && let Some(display) = self.display.borrow().as_ref()
@@ -275,14 +343,22 @@ impl EditorLaunchContext {
         EditorViewportInputController::shared().reset();
         EditorViewportDropTarget::set_frame(None);
         self.active_directory.replace(Some(directory.to_owned()));
+        next.update_contributed_panels();
+        self.workspace_layout
+            .schedule(next.controller.borrow().document());
         self.open_failure.replace(None);
         let state = self.shell_state.borrow().clone();
         if let Some(state) = state {
             state.apply(&next.app);
         }
         if let Err(error) = next.app.start_mcp_bridge() {
-            next.app.log_console("MCP bridge failed to start", EditorConsoleSeverity::Warning,
-                Some(error.to_string()), None, None);
+            next.app.log_console(
+                "MCP bridge failed to start",
+                EditorConsoleSeverity::Warning,
+                Some(error.to_string()),
+                None,
+                None,
+            );
         }
         if let Some(path) = self.review_plugin.borrow_mut().take() {
             next.app.inspect_plugin_for_management(Path::new(&path));
@@ -298,13 +374,19 @@ impl EditorLaunchContext {
 
     pub fn close_project(self: &Rc<Self>, directory: &str) {
         let front = self.active_directory().as_deref() == Some(directory);
-        let Some(index) = self.projects.borrow().iter().position(|entry| entry.directory == directory) else {
+        let Some(index) = self
+            .projects
+            .borrow()
+            .iter()
+            .position(|entry| entry.directory == directory)
+        else {
             return;
         };
         let bundle = self.loaded.borrow_mut().remove(directory);
         if let Some(bundle) = bundle {
             if front {
                 self.save_shell_state(&bundle.app);
+                self.save_workspace_layout(&bundle);
             }
             self.teardown(&bundle);
         }
@@ -328,16 +410,28 @@ impl EditorLaunchContext {
         self.publish();
     }
 
-    fn make_bundle(self: &Rc<Self>, directory: &str) -> Result<Rc<EditorLaunchBundle>, LaunchError> {
+    fn make_bundle(
+        self: &Rc<Self>,
+        directory: &str,
+    ) -> Result<Rc<EditorLaunchBundle>, LaunchError> {
         let preferences = self.shell_state.borrow().clone();
-        let app = EditorApplication::with_options(directory.to_owned(), EditorApplicationOptions {
-            render_device: Some(self.render_device.clone()),
-            in_game_ui: Some(self.in_game_ui.render_provider()),
-            events: self.events.clone(),
-            initial_ai_settings: preferences.as_ref().map(|state| state.ai_settings.clone()).unwrap_or_default(),
-            initial_capability_settings: preferences.as_ref().map(|state| state.capability_settings.clone()).unwrap_or_default(),
-            ..EditorApplicationOptions::default()
-        })?;
+        let app = EditorApplication::with_options(
+            directory.to_owned(),
+            EditorApplicationOptions {
+                render_device: Some(self.render_device.clone()),
+                in_game_ui: Some(self.in_game_ui.render_provider()),
+                events: self.events.clone(),
+                initial_ai_settings: preferences
+                    .as_ref()
+                    .map(|state| state.ai_settings.clone())
+                    .unwrap_or_default(),
+                initial_capability_settings: preferences
+                    .as_ref()
+                    .map(|state| state.capability_settings.clone())
+                    .unwrap_or_default(),
+                ..EditorApplicationOptions::default()
+            },
+        )?;
         if let Some(preferences) = preferences {
             preferences.apply(&app);
         }
@@ -349,22 +443,98 @@ impl EditorLaunchContext {
             }
         })));
         let had_scene = app.restore_project_scene_at_launch().is_some();
-        app.store.dispatch(EditorAction::SetContent(if had_scene { EditorContent::Scene } else { EditorContent::Files }));
+        app.store.dispatch(EditorAction::SetContent(if had_scene {
+            EditorContent::Scene
+        } else {
+            EditorContent::Files
+        }));
         if let Err(error) = app.bootstrap() {
             app.shutdown();
             return Err(error.into());
         }
+        EditorNotifications::install_plugin_handler(&app);
         app.enable_bundled_plugins();
         app.workstation.version_control.start_monitoring();
         app.workstation.tasks.refresh();
         if self.watch_plugins {
             app.start_watching_plugin_packages(Duration::from_secs(1));
         }
-        self.wire_app_display(&app);
-        let registry = make_workspace_registry(&app);
-        let document = EditorWorkspaceDefaults::make_document(&registry, app.store.content());
+        let sidebar = Rc::new(EditorSidebar::default());
+        sidebar.select(EditorContentFollower::sidebar_view(app.store.content()));
+        let terminal = EditorTerminal::new(directory);
+        terminal.follow(&app.workstation.tasks);
+        let workbench = Rc::new(crate::shell::workbench_link::EditorWorkbenchLink::new(&app));
+        let mut registry = make_workspace_registry(&app, &sidebar, &terminal, &workbench);
+        let mut contributed_panels = BTreeMap::new();
+        sync_contributed_panels(&app, &mut registry, &mut contributed_panels);
+        let contribution_generation = app.workbench().catalog_generation();
+        let document = self
+            .workspace_layout
+            .restore(&registry, app.store.content());
         let controller = Rc::new(RefCell::new(WorkspaceController::new(document)));
-        let bundle = Rc::new(EditorLaunchBundle { app, controller, registry, window_preferences: Cell::new(None) });
+        workbench.attach(&controller);
+        let content_subscription = EditorContentFollower::follow(&controller, &app, &sidebar);
+        let bundle = Rc::new(EditorLaunchBundle {
+            app,
+            controller,
+            registry: RefCell::new(registry),
+            registry_revision: State::new(0),
+            contribution_generation: Cell::new(contribution_generation),
+            contributed_panels: RefCell::new(contributed_panels),
+            sidebar,
+            terminal,
+            window_preferences: Cell::new(None),
+            content_subscription,
+            layout_subscription: Cell::new(None),
+        });
+        let previous_document = bundle.controller.borrow().document().clone();
+        let mut saved = previous_document;
+        let context = Rc::downgrade(self);
+        let weak_bundle = Rc::downgrade(&bundle);
+        let layout_subscription = bundle.controller.borrow_mut().subscribe(move |controller| {
+            let document = controller.document();
+            if *document != saved {
+                saved = document.clone();
+                if let (Some(context), Some(bundle)) = (context.upgrade(), weak_bundle.upgrade())
+                    && context.active_directory().as_deref()
+                        == Some(bundle.app.project_directory.as_str())
+                {
+                    context.workspace_layout.schedule(document);
+                }
+            }
+        });
+        bundle.layout_subscription.set(Some(layout_subscription));
+        bundle.app.set_activate_panel_handler({
+            let bundle = Rc::downgrade(&bundle);
+            move |id| {
+                if let Some(bundle) = bundle.upgrade() {
+                    let mut controller = bundle.controller.borrow_mut();
+                    let content = match id {
+                        "inspector" | "animation" => Some(EditorContent::Scene),
+                        "outline" | "documents" => Some(EditorContent::Files),
+                        _ => None,
+                    };
+                    if let Some(content) = content {
+                        EditorContentFollower::show(
+                            content,
+                            &bundle.app,
+                            &mut controller,
+                            &bundle.sidebar,
+                            &bundle.registry.borrow(),
+                        );
+                        if id == "documents" {
+                            return;
+                        }
+                    }
+                    activate_panel(
+                        &id.into(),
+                        &mut controller,
+                        &bundle.sidebar,
+                        &bundle.registry.borrow(),
+                    );
+                }
+            }
+        });
         let previous = RefCell::new(EditorShellState::from_store(&bundle.app.store));
         let previous_content = Cell::new(bundle.app.store.content());
         let context = Rc::downgrade(self);
@@ -394,23 +564,47 @@ impl EditorLaunchContext {
             }
         }));
         bundle.window_preferences.set(Some(token));
+        self.wire_app_display(&bundle);
         Ok(bundle)
     }
 
     pub fn wire_display(self: &Rc<Self>, display: &AppDisplayHandle) {
         self.display.replace(Some(display.clone()));
         let wake_display = display.clone();
-        self.background_display.replace(Some(LocalInvalidationHandle::new(move |_| {
-            request_window_display(&wake_display);
-        })));
+        let context = Rc::downgrade(self);
+        self.background_display.take();
+        // ViewGraph uses its node IDs as read-scope IDs. Reserve the top of
+        // the ID space for the desktop host's one out-of-graph callback.
+        self.background_display
+            .replace(Some(LocalInvalidationHandle::with_id(
+                cove_ui::core::ReadScopeId(u64::MAX),
+                move |_| {
+                    if let Some(context) = context.upgrade() {
+                        if let Some(bundle) = context.bundle() {
+                            bundle.app.poll_mcp_bridge();
+                            bundle.app.poll_watched_plugin_packages();
+                            bundle.update_contributed_panels();
+                            context.refresh_native_menu();
+                        }
+                        context.poll_terminals();
+                    }
+                    request_window_display(&wake_display);
+                },
+            )));
         self.expand_window();
         for bundle in self.loaded_bundles() {
-            self.wire_app_display(&bundle.app);
+            self.wire_app_display(&bundle);
         }
         let weak = Rc::downgrade(self);
         display.set_window_close_interceptor(Some(Rc::new(move |window| {
-            let Some(context) = weak.upgrade() else { return true };
-            let main = context.display.borrow().as_ref().and_then(AppDisplayHandle::main_window_id);
+            let Some(context) = weak.upgrade() else {
+                return true;
+            };
+            let main = context
+                .display
+                .borrow()
+                .as_ref()
+                .and_then(AppDisplayHandle::main_window_id);
             if window.is_some() && window != main {
                 return true;
             }
@@ -441,12 +635,16 @@ impl EditorLaunchContext {
             display.install_native_menu_bar(&bar);
             return;
         };
-        let context = EditorCommandContext::from_application(&bundle.app);
-        let key = (bundle.app.project_directory.clone(), context.content);
+        let key = (
+            bundle.app.project_directory.clone(),
+            bundle.app.store.content(),
+            bundle.app.workbench().catalog_generation(),
+        );
         if self.last_native_menu.borrow().as_ref() == Some(&key) {
             return;
         }
         self.last_native_menu.replace(Some(key));
+        let context = EditorCommandContext::from_application(&bundle.app);
         let mut catalog = EditorCommandCatalog::make(&context);
         retain_wired_commands(&mut catalog.application_items);
         for menu in &mut catalog.menus {
@@ -455,25 +653,45 @@ impl EditorLaunchContext {
         let weak_context = Rc::downgrade(self);
         let weak_bundle = Rc::downgrade(&bundle);
         let availability = Rc::downgrade(&bundle);
-        let bar = EditorNativeMenuBuilder::make_with_availability("Diffuse", &catalog, Rc::new(move |command| {
-            if let (Some(context), Some(bundle)) = (weak_context.upgrade(), weak_bundle.upgrade()) {
-                EditorCommandDispatcher::handle(command, &bundle, &context);
-            }
-        }), Rc::new(move |entry| {
-            availability.upgrade().is_some_and(|bundle| {
-                let catalog = EditorCommandCatalog::make(&EditorCommandContext::from_application(&bundle.app));
-                catalog.entries().into_iter().find(|current| current.id == entry.id).is_some_and(|current| {
-                    EditorCommandDispatcher::is_enabled(&current.command, current.is_enabled)
+        let bar = EditorNativeMenuBuilder::make_with_availability(
+            "Diffuse",
+            &catalog,
+            Rc::new(move |command| {
+                if let (Some(context), Some(bundle)) =
+                    (weak_context.upgrade(), weak_bundle.upgrade())
+                {
+                    EditorCommandDispatcher::handle(command, &bundle, &context);
+                }
+            }),
+            Rc::new(move |entry| {
+                availability.upgrade().is_some_and(|bundle| {
+                    let catalog = EditorCommandCatalog::make(
+                        &EditorCommandContext::from_application(&bundle.app),
+                    );
+                    catalog
+                        .entries()
+                        .into_iter()
+                        .find(|current| current.id == entry.id)
+                        .is_some_and(|current| {
+                            EditorCommandDispatcher::is_enabled(
+                                &current.command,
+                                current.is_enabled,
+                            )
+                        })
                 })
-            })
-        }));
+            }),
+        );
         display.install_native_menu_bar(&bar);
     }
 
     pub fn open_settings_window(&self, app: &Rc<EditorApplication>) {
         let display = self.display.borrow().clone();
         let Some(display) = display else { return };
-        if self.settings_window.get().is_some_and(|window| display.is_window_open(window)) {
+        if self
+            .settings_window
+            .get()
+            .is_some_and(|window| display.is_window_open(window))
+        {
             return;
         }
         let request = AppAuxiliaryWindowRequest {
@@ -486,36 +704,67 @@ impl EditorLaunchContext {
         self.settings_window.set(display.open_window(request));
     }
 
-    fn wire_app_display(&self, app: &EditorApplication) {
-        app.set_background_display_waker(self.background_display.borrow().as_ref().map(|handle| handle.invalidator()));
+    fn wire_app_display(&self, bundle: &EditorLaunchBundle) {
+        let wake = self
+            .background_display
+            .borrow()
+            .as_ref()
+            .map(|handle| handle.invalidator());
+        bundle.terminal.set_waker(wake.clone());
+        let app = &bundle.app;
+        app.set_background_display_waker(wake);
         let display = self.display.borrow().clone();
-        app.set_display_invalidation_handler(display.map(|display| {
-            Rc::new(move || request_window_display(&display)) as Rc<dyn Fn()>
-        }));
+        app.set_display_invalidation_handler(
+            display
+                .map(|display| Rc::new(move || request_window_display(&display)) as Rc<dyn Fn()>),
+        );
+    }
+
+    fn poll_terminals(&self) {
+        for bundle in self.loaded_bundles() {
+            if bundle.terminal.poll() {
+                bundle.app.show_panel("terminal");
+            }
+        }
     }
 
     fn ask_before_close(self: &Rc<Self>, window: Option<WindowId>) -> bool {
         let front = self.bundle();
-        let candidates = front.iter().cloned().chain(self.loaded_bundles().into_iter()
-            .filter(|bundle| front.as_ref().is_none_or(|front| !Rc::ptr_eq(front, bundle))));
+        let candidates = front
+            .iter()
+            .cloned()
+            .chain(self.loaded_bundles().into_iter().filter(|bundle| {
+                front
+                    .as_ref()
+                    .is_none_or(|front| !Rc::ptr_eq(front, bundle))
+            }));
         let next = candidates.into_iter().find(|bundle| {
-            !self.close_answered.borrow().contains(&bundle.app.project_directory)
-                && (bundle.app.has_unsaved_scene_changes() || bundle.app.workstation.has_unsaved_changes())
+            !self
+                .close_answered
+                .borrow()
+                .contains(&bundle.app.project_directory)
+                && (bundle.app.has_unsaved_scene_changes()
+                    || bundle.app.workstation.has_unsaved_changes())
         });
         let Some(next) = next else { return false };
         if self.activate(&next.app.project_directory).is_err() {
             return true;
         }
-        next.app.store.dispatch(EditorAction::RequestClose(EditorPendingCloseRequest::with_options(
-            diffuse_editor_core::state::editor_state::EditorPendingDocumentAction::Close,
-            window.map(|id| id.0), None,
-        )));
+        next.app.store.dispatch(EditorAction::RequestClose(
+            EditorPendingCloseRequest::with_options(
+                diffuse_editor_core::state::editor_state::EditorPendingDocumentAction::Close,
+                window.map(|id| id.0),
+                None,
+            ),
+        ));
         self.publish();
         true
     }
 
     pub fn continue_close(self: &Rc<Self>, window: Option<WindowId>, app: &EditorApplication) {
-        self.close_answered.borrow_mut().insert(app.project_directory.clone());
+        self.close_answered
+            .borrow_mut()
+            .insert(app.project_directory.clone());
         if !self.ask_before_close(window)
             && let Some(display) = self.display.borrow().as_ref()
         {
@@ -528,29 +777,49 @@ impl EditorLaunchContext {
 
     pub fn tick(self: &Rc<Self>, elapsed: f64) {
         self.expand_window();
+        self.poll_terminals();
         let Some(bundle) = self.bundle() else { return };
         let app = &bundle.app;
         let store = &app.store;
-        let interacting = EditorViewportInputController::shared().is_continuous_scene_interaction_active();
+        let interacting =
+            EditorViewportInputController::shared().is_continuous_scene_interaction_active();
         let continuous = EditorViewportFrameDrive::wants_continuous_frames(
-            store.viewport_realtime_enabled(), store.playback_state(), interacting, store.should_render(),
+            store.viewport_realtime_enabled(),
+            store.playback_state(),
+            interacting,
+            store.should_render(),
         );
         if let Some(display) = self.display.borrow().as_ref()
-            && let Some(mode) = self.frame_cadence.borrow_mut().update(continuous, store.vsync_mode().is_enabled())
+            && let Some(mode) = self
+                .frame_cadence
+                .borrow_mut()
+                .update(continuous, store.vsync_mode().is_enabled())
         {
             display.set_frame_rate_mode(mode);
         }
         app.tick(elapsed);
         if store.should_render() {
             let game = store.viewport_mode() == EditorViewportMode::Game;
-            let fixed = game.then(|| store.game_preview_resolution().size()).flatten();
+            let fixed = game
+                .then(|| store.game_preview_resolution().size())
+                .flatten();
             let frame = EditorViewportDropTarget::frame();
             let (width, height) = match fixed {
                 Some(size) => (size.width, size.height),
-                None => frame.map(|frame| (frame.width.round() as u32, frame.height.round() as u32)).unwrap_or((1280, 720)),
+                None => frame
+                    .map(|frame| (frame.width.round() as u32, frame.height.round() as u32))
+                    .unwrap_or((1280, 720)),
             };
-            let scale = if fixed.is_some() { 1.0 } else { cove_ui::core::content_scale().max(1.0) };
-            let canvas = if game && store.game_preview_hud_enabled() { app.scene.current_in_game_canvas() } else { Default::default() };
+            let scale = if fixed.is_some() {
+                1.0
+            } else {
+                cove_ui::core::content_scale().max(1.0)
+            };
+            let canvas = if game && store.game_preview_hud_enabled() {
+                app.scene.current_in_game_canvas()
+            } else {
+                Default::default()
+            };
             self.in_game_ui.tick(width, height, scale, canvas);
         }
     }
@@ -568,6 +837,7 @@ impl EditorLaunchContext {
     pub fn shutdown(&self) {
         if let Some(bundle) = self.bundle() {
             self.save_shell_state(&bundle.app);
+            self.save_workspace_layout(&bundle);
         }
         for bundle in self.loaded.take().into_values() {
             self.teardown(&bundle);
@@ -584,6 +854,14 @@ impl EditorLaunchContext {
     }
 
     fn teardown(&self, bundle: &EditorLaunchBundle) {
+        bundle.app.workstation.tasks.set_on_output(None);
+        bundle.terminal.shutdown();
+        let mut controller = bundle.controller.borrow_mut();
+        if let Some(token) = bundle.layout_subscription.take() {
+            controller.unsubscribe(token);
+        }
+        controller.unsubscribe(bundle.content_subscription);
+        drop(controller);
         if let Some(token) = bundle.window_preferences.take() {
             bundle.app.store.unsubscribe(token);
         }
@@ -591,6 +869,7 @@ impl EditorLaunchContext {
         bundle.app.set_display_invalidation_handler(None);
         bundle.app.set_background_display_waker(None);
         bundle.app.shutdown();
+        EditorNotifications::release(&bundle.app);
     }
 
     fn save_shell_state(&self, app: &EditorApplication) {
@@ -600,20 +879,41 @@ impl EditorLaunchContext {
         self.shell_state.replace(Some(state));
     }
 
+    pub fn save_workspace_layout(&self, bundle: &EditorLaunchBundle) -> bool {
+        self.workspace_layout
+            .flush(bundle.controller.borrow().document())
+    }
+
     fn persist(&self) {
-        let paths = self.projects.borrow().iter()
-            .map(|entry| entry.directory.clone()).collect::<Vec<_>>();
+        let projects = self.projects.borrow();
+        let catalog = projects
+            .iter()
+            .map(|entry| (entry.directory.clone(), entry.name.clone()))
+            .collect::<BTreeMap<_, _>>();
+        for bundle in self.loaded_bundles() {
+            bundle.app.set_plugin_workspace_catalog(catalog.clone());
+        }
+        let paths: Vec<_> = projects
+            .iter()
+            .map(|entry| entry.directory.clone())
+            .collect();
         let active = self.active_directory().filter(|path| paths.contains(path));
         EditorProjectList { paths, active }.save();
     }
 
     fn report_open_error(&self, directory: &str, error: &dyn Error) {
         LogSystem::logger("com.cove.editor").log(&LogEvent::new(
-            Level::Warning, format!("Could not open {directory}: {error}"),
+            Level::Warning,
+            format!("Could not open {directory}: {error}"),
         ));
         if let Some(bundle) = self.bundle() {
-            bundle.app.log_console("Could not open project", EditorConsoleSeverity::Error,
-                Some(error.to_string()), None, None);
+            bundle.app.log_console(
+                "Could not open project",
+                EditorConsoleSeverity::Error,
+                Some(error.to_string()),
+                None,
+                None,
+            );
         } else {
             self.open_failure.replace(Some(error.to_string()));
         }

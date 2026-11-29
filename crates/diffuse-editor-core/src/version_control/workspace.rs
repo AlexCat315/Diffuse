@@ -29,7 +29,7 @@ use crate::version_control::providers::VersionControlProvider;
 
 struct WorkspaceState {
     snapshot: VersionControlSnapshot,
-    backend: Option<Box<dyn VersionControlBackend>>,
+    backend: Option<Arc<dyn VersionControlBackend>>,
 }
 
 pub struct EditorVersionControl {
@@ -37,6 +37,7 @@ pub struct EditorVersionControl {
     plugins: StepPlugins,
     state: Mutex<WorkspaceState>,
     operation_lock: Mutex<()>,
+    comparison_revision: AtomicU64,
     did_change_files: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     observers: Mutex<BTreeMap<u64, Arc<dyn Fn() + Send + Sync>>>,
     next_observer: AtomicU64,
@@ -62,6 +63,7 @@ impl EditorVersionControl {
                 backend: None,
             }),
             operation_lock: Mutex::new(()),
+            comparison_revision: AtomicU64::new(0),
             did_change_files: Mutex::new(None),
             observers: Mutex::new(BTreeMap::new()),
             next_observer: AtomicU64::new(0),
@@ -74,6 +76,10 @@ impl EditorVersionControl {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn backend(&self) -> Option<Arc<dyn VersionControlBackend>> {
+        self.state().backend.clone()
     }
 
     pub fn project_root(&self) -> &Path {
@@ -150,7 +156,11 @@ impl EditorVersionControl {
 
     /// Re-detects the repository, then reads status, history, branches and locks.
     pub fn refresh(&self) {
-        self.run_serialized(None, |_| Ok(()));
+        let _serial = self
+            .operation_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.reload();
     }
 
     pub fn stage(&self, changes: &[VersionControlChange]) {
@@ -159,7 +169,7 @@ impl EditorVersionControl {
             .flat_map(|change| [change.original_path.clone(), Some(change.path.clone())])
             .flatten()
             .collect();
-        self.run_serialized(Some(VersionControlOperation::Staging), |backend| {
+        self.run_serialized(VersionControlOperation::Staging, |backend| {
             backend
                 .stage(&paths)
                 .map_err(|error| error.error_description())
@@ -168,7 +178,7 @@ impl EditorVersionControl {
 
     pub fn unstage(&self, changes: &[VersionControlChange]) {
         let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
-        self.run_serialized(Some(VersionControlOperation::Unstaging), |backend| {
+        self.run_serialized(VersionControlOperation::Unstaging, |backend| {
             backend
                 .unstage(&paths)
                 .map_err(|error| error.error_description())
@@ -181,18 +191,14 @@ impl EditorVersionControl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publish(|snapshot| snapshot.operation = Some(VersionControlOperation::Discarding));
-        let result = {
-            let state = self.state();
-            state
-                .backend
-                .as_ref()
-                .ok_or_else(|| unsupported_working_tree())
-                .and_then(|backend| {
-                    backend
-                        .discard(changes)
-                        .map_err(|error| error.error_description())
-                })
-        };
+        let result = self
+            .backend()
+            .ok_or_else(unsupported_working_tree)
+            .and_then(|backend| {
+                backend
+                    .discard(changes)
+                    .map_err(|error| error.error_description())
+            });
         if result.is_ok() {
             self.notify_files_changed();
         }
@@ -206,8 +212,8 @@ impl EditorVersionControl {
             self.publish(|snapshot| snapshot.error = Some("Enter a commit message.".to_string()));
             return false;
         }
-        let stage_all = self.snapshot().staged().is_empty();
-        self.run_serialized(Some(VersionControlOperation::Committing), |backend| {
+        self.run_serialized(VersionControlOperation::Committing, |backend| {
+            let stage_all = self.snapshot().staged().is_empty();
             backend
                 .commit(message, stage_all)
                 .map_err(|error| error.error_description())
@@ -221,10 +227,8 @@ impl EditorVersionControl {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publish(|snapshot| snapshot.operation = Some(VersionControlOperation::Pulling));
         let result = self
-            .state()
-            .backend
-            .as_ref()
-            .ok_or_else(|| unsupported_working_tree())
+            .backend()
+            .ok_or_else(unsupported_working_tree)
             .and_then(|backend| backend.pull().map_err(|error| error.error_description()));
         if result.is_ok() {
             self.notify_files_changed();
@@ -239,10 +243,8 @@ impl EditorVersionControl {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publish(|snapshot| snapshot.operation = Some(VersionControlOperation::Pushing));
         let result = self
-            .state()
-            .backend
-            .as_ref()
-            .ok_or_else(|| unsupported_working_tree())
+            .backend()
+            .ok_or_else(unsupported_working_tree)
             .and_then(|backend| backend.push().map_err(|error| error.error_description()));
         self.finish_operation(result);
     }
@@ -256,10 +258,8 @@ impl EditorVersionControl {
             snapshot.operation = Some(VersionControlOperation::SwitchingBranch)
         });
         let result = self
-            .state()
-            .backend
-            .as_ref()
-            .ok_or_else(|| unsupported_working_tree())
+            .backend()
+            .ok_or_else(unsupported_working_tree)
             .and_then(|backend| {
                 backend
                     .switch_branch(name)
@@ -273,7 +273,7 @@ impl EditorVersionControl {
 
     pub fn create_branch(&self, name: &str) {
         let name = name.trim();
-        self.run_serialized(Some(VersionControlOperation::CreatingBranch), |backend| {
+        self.run_serialized(VersionControlOperation::CreatingBranch, |backend| {
             backend
                 .create_branch(name)
                 .map_err(|error| error.error_description())
@@ -281,65 +281,74 @@ impl EditorVersionControl {
     }
 
     pub fn set_locked(&self, locked: bool, paths: &[String]) {
-        self.run_serialized(Some(VersionControlOperation::Locking), |backend| {
+        self.run_serialized(VersionControlOperation::Locking, |backend| {
             backend
                 .set_locked(locked, paths)
                 .map_err(|error| error.error_description())
         });
     }
 
-    /// Shows `change` in the editor's diff tab and reads its diff.
-    pub fn compare(&self, change: &VersionControlChange) {
+    /// Shows the new diff tab immediately and loads the comparison on a worker.
+    pub fn compare(self: &Arc<Self>, change: &VersionControlChange) {
+        let revision = self
+            .comparison_revision
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         self.publish(|snapshot| {
             snapshot.comparison = Some(VersionControlComparison::new(change.clone()));
         });
-        self.load_comparison();
+        let workspace = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let _serial = workspace
+                .operation_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if workspace.comparison_revision.load(Ordering::Acquire) == revision {
+                workspace.load_comparison();
+            }
+        });
     }
 
     pub fn end_comparison(&self) {
+        self.comparison_revision.fetch_add(1, Ordering::AcqRel);
         self.publish(|snapshot| snapshot.comparison = None);
     }
 
     fn load_comparison(&self) {
-        let state = self.state();
-        let Some(comparison) = state.snapshot.comparison.clone() else {
+        let revision = self.comparison_revision.load(Ordering::Acquire);
+        let (Some(comparison), Some(backend)) = ({
+            let state = self.state();
+            (state.snapshot.comparison.clone(), state.backend.clone())
+        }) else {
             return;
         };
         if !comparison.is_current {
             return;
         }
-        let Some(backend) = state.backend.as_ref() else {
-            return;
-        };
         let text = backend
             .diff(&comparison.change)
             .unwrap_or_else(|error| error.error_description());
-        drop(state);
-        let unchanged = self
-            .state()
-            .snapshot
-            .comparison
-            .as_ref()
-            .is_some_and(|current| current.change == comparison.change);
-        if !unchanged {
-            return;
-        }
         self.publish(|snapshot| {
-            if let Some(comparison) = snapshot.comparison.as_mut() {
-                comparison.diff = Some(text);
+            if self.comparison_revision.load(Ordering::Acquire) == revision
+                && let Some(current) = snapshot.comparison.as_mut()
+                && current.change == comparison.change
+                && current.is_current
+            {
+                current.diff = Some(text);
             }
         });
     }
 
     /// The unified diff of one change; failures read as an explanation.
     pub fn diff(&self, change: &VersionControlChange) -> String {
-        let state = self.state();
-        let Some(backend) = state.backend.as_ref() else {
-            return String::new();
-        };
-        backend
-            .diff(change)
-            .unwrap_or_else(|error| error.error_description())
+        self.backend().map_or_else(String::new, |backend| {
+            backend
+                .diff(change)
+                .unwrap_or_else(|error| error.error_description())
+        })
     }
 
     /// Creates a repository for the project directory. Lore needs its server URL.
@@ -407,28 +416,42 @@ impl EditorVersionControl {
     /// The project-relative path of a repository path, when it lies in the project.
     pub fn project_path(&self, repository_path: &str) -> Option<String> {
         let root = self
-            .snapshot()
+            .state()
+            .snapshot
             .availability
-            .repository()
-            .map(|repository| repository.root.clone())?;
-        let absolute = PathIdentity::canonical_url(&root.join(repository_path));
-        let base = if self.project_root.to_string_lossy().ends_with('/') {
-            self.project_root.to_string_lossy().into_owned()
-        } else {
-            format!("{}/", self.project_root.to_string_lossy())
-        };
-        let absolute = absolute.to_string_lossy();
-        absolute.strip_prefix(&base).map(ToString::to_string)
+            .repository()?
+            .root
+            .clone();
+        self.project_path_from(&root, repository_path)
+    }
+
+    fn project_path_from(&self, repository_root: &Path, repository_path: &str) -> Option<String> {
+        let absolute = PathIdentity::canonical_url(&repository_root.join(repository_path));
+        let relative = absolute.strip_prefix(&self.project_root).ok()?;
+        if relative.as_os_str().is_empty() {
+            return None;
+        }
+        Some(
+            relative
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
     }
 
     /// Project-relative paths with their working-tree state, for file trees.
     /// Unstaged state wins over staged so pending edits stay visible.
     pub fn project_file_states(&self) -> BTreeMap<String, VersionControlFileState> {
-        let mut changes = self.snapshot().status.changes;
-        changes.sort_by_key(|change| change.is_staged);
+        let snapshot = self.snapshot();
+        let Some(repository) = snapshot.availability.repository() else {
+            return BTreeMap::new();
+        };
+        let mut changes = snapshot.status.changes;
+        changes.sort_by_key(|change| !change.is_staged);
         let mut result = BTreeMap::new();
         for change in changes {
-            if let Some(path) = self.project_path(&change.path) {
+            if let Some(path) = self.project_path_from(&repository.root, &change.path) {
                 result.insert(path, change.state);
             }
         }
@@ -439,24 +462,18 @@ impl EditorVersionControl {
 
     fn run_serialized(
         &self,
-        operation: Option<VersionControlOperation>,
+        operation: VersionControlOperation,
         body: impl FnOnce(&dyn VersionControlBackend) -> Result<(), String>,
     ) -> bool {
         let _serial = self
             .operation_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(operation) = operation {
-            self.publish(|snapshot| snapshot.operation = Some(operation));
-        }
-        let result = {
-            let state = self.state();
-            state
-                .backend
-                .as_ref()
-                .ok_or_else(unsupported_working_tree)
-                .and_then(|backend| body(backend.as_ref()))
-        };
+        self.publish(|snapshot| snapshot.operation = Some(operation));
+        let result = self
+            .backend()
+            .ok_or_else(unsupported_working_tree)
+            .and_then(|backend| body(backend.as_ref()));
         self.finish_operation(result)
     }
 
@@ -519,7 +536,7 @@ impl EditorVersionControl {
             };
             if needs_backend {
                 match self.plugins.backend(&repository) {
-                    Ok(backend) => self.state().backend = Some(backend),
+                    Ok(backend) => self.state().backend = Some(Arc::from(backend)),
                     Err(VersionControlError::ToolMissing(_)) => {
                         self.state().backend = None;
                     }
@@ -538,9 +555,7 @@ impl EditorVersionControl {
                 }
             }
         }
-        let state = self.state();
-        let Some(backend) = state.backend.as_ref() else {
-            drop(state);
+        let Some(backend) = self.backend() else {
             self.publish(|snapshot| {
                 *snapshot = VersionControlSnapshot::new();
                 snapshot.availability =
@@ -554,7 +569,6 @@ impl EditorVersionControl {
         let history = backend.history(50);
         let branches = backend.branches();
         let locks = backend.locks();
-        drop(state);
         match (status, history, branches, locks) {
             (Ok(status), Ok(history), Ok(branches), Ok(locks)) => {
                 self.publish(|snapshot| {
@@ -675,5 +689,53 @@ impl VersionControlAvailability {
             VersionControlAvailability::Ready(repository) => Some(repository),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::plugins::contributions::PluginContributions;
+    use crate::contributions::runtime_access::PluginRuntimeAccess;
+
+    #[test]
+    fn nested_projects_normalize_paths_and_show_unstaged_state() {
+        let root = PathIdentity::canonical_url(&std::env::temp_dir());
+        let project = root.join("diffuse-test-project");
+        let contributions = Arc::new(PluginContributions::new());
+        let runtime = Arc::new(PluginRuntimeAccess::new(contributions));
+        let workspace = EditorVersionControl::new(&project, StepPlugins::new(runtime));
+        workspace.publish(|snapshot| {
+            snapshot.availability = VersionControlAvailability::Ready(
+                VersionControlRepository::new(VersionControlSystem::git(), root),
+            );
+            snapshot.status.changes = vec![
+                VersionControlChange::new(
+                    "diffuse-test-project/sub/readme.md",
+                    VersionControlFileState::Modified,
+                    false,
+                ),
+                VersionControlChange::new(
+                    "diffuse-test-project/sub/readme.md",
+                    VersionControlFileState::Added,
+                    true,
+                ),
+                VersionControlChange::new(
+                    "diffuse-test-project-copy/readme.md",
+                    VersionControlFileState::Added,
+                    false,
+                ),
+            ];
+        });
+        assert_eq!(
+            workspace
+                .project_path("diffuse-test-project/sub/readme.md")
+                .as_deref(),
+            Some("sub/readme.md")
+        );
+        assert_eq!(
+            workspace.project_file_states(),
+            BTreeMap::from([("sub/readme.md".into(), VersionControlFileState::Modified)])
+        );
     }
 }

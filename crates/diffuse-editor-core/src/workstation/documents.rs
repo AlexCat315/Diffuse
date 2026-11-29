@@ -49,6 +49,7 @@ struct WorkspaceState {
     selected_path: Option<String>,
     error: Option<String>,
     reveal: Option<EditorDocumentReveal>,
+    next_reveal_id: u64,
     has_comparison: bool,
     shows_comparison: bool,
 }
@@ -70,6 +71,7 @@ impl EditorDocumentWorkspace {
                 selected_path: None,
                 error: None,
                 reveal: None,
+                next_reveal_id: 1,
                 has_comparison: false,
                 shows_comparison: false,
             }),
@@ -131,7 +133,9 @@ impl EditorDocumentWorkspace {
         self.lock().shows_comparison = false;
         let previous = self.lock().selected_path.clone();
         let result = self.workspace.open(path).map(|_| {
-            self.lock().selected_path = Some(path.to_string());
+            let mut state = self.lock();
+            state.selected_path = Some(path.to_string());
+            state.reveal = None;
         });
         self.finish(previous, result.map(|_| ()));
         self.announce_selection(path);
@@ -346,7 +350,8 @@ impl EditorDocumentWorkspace {
         }
         {
             let mut state = self.lock();
-            let id = state.reveal.as_ref().map_or(0, |reveal| reveal.id) + 1;
+            let id = state.next_reveal_id;
+            state.next_reveal_id = id.wrapping_add(1);
             state.reveal = Some(EditorDocumentReveal {
                 path: path.to_string(),
                 character_index,

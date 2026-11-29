@@ -150,6 +150,7 @@ Format:
 - Needed by: event-driven desktop editor frames on asynchronous scene renders, plugin changes, and local MCP requests.
 - Cove today: `AppDisplayHandle::request_display` sets the handle's signal and wakes the event loop. The runtime has an `external_display_request_drain` hook, but the desktop application does not connect it to `AppDisplayHandle::drain_display_request`.
 - Needed: the host should drain the display request and invalidate the affected window before deciding whether a frame is due.
+- Diffuse meanwhile: the desktop editor schedules window updates through `UIWorkSchedulerHolder`. A single out-of-graph invalidation callback polls background results on the scene thread. It reserves a scope ID outside the range used by view nodes to avoid replacing a view's callback.
 - Status: open, confirmed against Cove 0.3.2 desktop/runtime source on 2026-11-28.
 
 ## G16: Desktop diagnostics readiness returns a boolean instead of the diagnostics instance
@@ -158,3 +159,31 @@ Format:
 - Needed: the active inspection handle or an equivalent query/capture interface exposed from the desktop host.
 - Diffuse meanwhile: the Cove DevTools window inspection session starts through Cove's public factory. The editor-specific MCP UI diagnostics attachment still needs the instance.
 - Status: open, confirmed against Cove 0.3.2 desktop diagnostics API on 2026-11-28.
+
+## G17: Clipboard writes do not expose availability or a result
+- Needed by: editor console copy feedback when a host cannot write to the clipboard.
+- Cove today: `ClipboardHolder::write` returns nothing and is a no-op when no writer is installed. The desktop host installs the writer and tracks it privately.
+- Needed: a public availability query or a write result for callers that report success.
+- Diffuse meanwhile: the desktop console uses the installed display as its indicator for clipboard availability.
+- Status: open, verified against the Cove 0.3.2 clipboard and desktop host API on 2026-11-29.
+
+## G18: DevTools cannot inject function keys
+- Needed by: desktop verification of the hierarchy rename shortcut and other function-key commands.
+- Cove today: `crates/devtools/src/runtime_input.rs` maps letters, digits, and navigation keys. `press_ui_key` rejects `F2` with `unsupported_key`.
+- Needed: add USB HID function scancodes to the DevTools input mapping.
+- Diffuse meanwhile: the Rust editor handles the platform F2 scancode and provides Rename through the hierarchy actions menu.
+- Status: open, reproduced with Cove 0.3.2 on macOS on 2026-11-29.
+
+## G19: Fixed full-width property rows use the row height as width
+- Needed by: the particle inspector's curve, module stack, and sub-emitter controls.
+- Cove today: `crates/compose/src/primitives/data/property_grid.rs` passes `total_height` as the first `frame` argument for the fixed `full_width_row`. That argument sets width. Small values clip controls horizontally and large values extend beyond the panel.
+- Needed: preserve available width and pass the fixed value as the height argument.
+- Diffuse meanwhile: the full-width controls size their own content. The inspector supplies these views to Cove as intrinsic rows and keeps the calculated heights in the registered layout metadata.
+- Status: open, reproduced with Cove 0.3.2 on macOS on 2026-11-29.
+
+## G20: DevTools loses the native target during multi-step native workflows
+- Needed by: automated macOS coverage of Git comparison and inline file renaming.
+- Cove today: in the temporary Git fixture, the first `click_ui` can open Source Control and the resulting change list can be captured. A subsequent `click_ui` can report `target_gone` while the editor process is still running. Reproduced with both a new capture and the original capture at the same window size. It also occurred during the keyboard steps after successful creation of a file.
+- Needed: retain or renew the target registration while the editor remains attached, and allow recovery without restarting the editor.
+- Diffuse meanwhile: the comparison loads on a worker. The source-control list, Git comparison processing, file creation, and script creation are verified with separate fixtures.
+- Status: open, reproduced with Cove 0.3.2 on macOS on 2026-11-29.

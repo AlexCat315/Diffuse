@@ -83,13 +83,14 @@ pub struct PluginSession {
     /// One host process per plugin: a fault in one plugin cannot stall or kill
     /// another. The pool is filled on first use.
     pub hosts: Arc<PluginHostPool>,
-    pub manager: PluginManager,
+    pub manager: Arc<PluginManager>,
     pub contributions: Arc<PluginContributions>,
     pub editor: PluginEditorIntegration,
     pub runtime: Arc<PluginRuntimeAccess>,
     pub authorization_store: EditorPluginAuthorizationStore,
     pub components: Arc<PluginComponentStore>,
     pub(super) watched_changes: Arc<Mutex<BTreeSet<String>>>,
+    pub(super) runtime_projection_pending: Arc<AtomicBool>,
     state: Mutex<PluginSessionState>,
     shutdown: Arc<AtomicBool>,
 }
@@ -125,13 +126,14 @@ impl PluginSession {
         let runtime = Arc::new(PluginRuntimeAccess::new(contributions.clone()));
         Ok(PluginSession {
             hosts: Arc::new(hosts),
-            manager,
+            manager: Arc::new(manager),
             contributions,
             editor: PluginEditorIntegration::new(),
             runtime,
             authorization_store,
             components: Arc::new(PluginComponentStore::new()),
             watched_changes: Arc::default(),
+            runtime_projection_pending: Arc::default(),
             state: Mutex::new(PluginSessionState::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
         })

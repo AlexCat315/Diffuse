@@ -170,7 +170,21 @@ impl View for FileIcon {
                 } else {
                     DocumentKind::new(&path, LanguageCatalog::bundled()).icon_key
                 };
-                let bundle = EditorAppResourceBundle::bundle().root();
+                let Some(bundle) = EditorAppResourceBundle::bundle_if_available() else {
+                    return AnyView::new(
+                        cove_ui_compose::primitives::media::Icon::with_semantic(
+                            if is_folder {
+                                cove_ui_compose::primitives::media::ui_icons::file::folder()
+                            } else {
+                                cove_ui_compose::primitives::media::ui_icons::file::file_text()
+                            },
+                            size,
+                            cove_ui_compose::theme::SemanticColorRef::on_surface_muted(),
+                        )
+                        .accessibility_hidden(true),
+                    );
+                };
+                let bundle = bundle.root();
                 let candidate = bundle
                     .join("FileIcons")
                     .join(format!("filetype-{base}.svg"));

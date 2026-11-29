@@ -6,9 +6,7 @@ use cove_platform::InputEvent;
 use cove_ui_compose::modifiers::layout::{FlexExt, LayoutFrameExt, PaddingExt};
 use cove_ui_compose::scene_core::{Align, FlexDirection, Justify, Wrap};
 use cove_ui_compose::theme::{SemanticColorRef, SemanticStyleViewExt};
-use cove_ui_compose::{
-    AnyView, BoxView, Row, Scope, Spacer, TupleView, VerticalAlignment, View,
-};
+use cove_ui_compose::{AnyView, BoxView, Row, Scope, Spacer, TupleView, VerticalAlignment, View};
 use diffuse_editor_core::application::editor_application::EditorApplication;
 use diffuse_editor_core::assets::asset_catalog::EditorViewportDropTarget;
 use diffuse_editor_core::rendering::viewport::viewport_host::ViewportHost;
@@ -27,7 +25,11 @@ impl View for ViewportPanel {
             VerticalAlignment::Center,
             6.0,
             AnyView::new(TupleView::new(vec![
-                AnyView::new(ViewportToolMenu::new(app.store.clone(), app.store.gizmo_mode(), editable)),
+                AnyView::new(ViewportToolMenu::new(
+                    app.store.clone(),
+                    app.store.gizmo_mode(),
+                    editable,
+                )),
                 AnyView::new(ViewportTransformMenu::new(app.store.clone(), editable)),
                 AnyView::new(Spacer::default()),
             ])),
@@ -51,12 +53,21 @@ impl View for ViewportPanel {
                 let app = app.clone();
                 move |size| app.set_viewport_drawable_size(size)
             }))
-            .on_screen_frame_change(Rc::new(|frame| EditorViewportDropTarget::set_frame(Some(frame))))
+            .on_screen_frame_change(Rc::new(|frame| {
+                EditorViewportDropTarget::set_frame(Some(frame))
+            }))
             .flex(1.0)
             .semantic_background(SemanticColorRef::surface_sunken());
         AnyView::new(BoxView::new(
-            FlexDirection::Column, Align::Stretch, Justify::FlexStart, Wrap::NoWrap, 0.0,
-            AnyView::new(TupleView::new(vec![AnyView::new(tools), AnyView::new(surface)])),
+            FlexDirection::Column,
+            Align::Stretch,
+            Justify::FlexStart,
+            Wrap::NoWrap,
+            0.0,
+            AnyView::new(TupleView::new(vec![
+                AnyView::new(tools),
+                AnyView::new(surface),
+            ])),
         ))
     }
 }

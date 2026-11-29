@@ -469,6 +469,7 @@
 "Search Properties" = "搜索属性";
 "No matching properties" = "没有匹配的属性";
 "Search Console" = "搜索控制台";
+"Rust Diagnostics" = "Rust 诊断";
 "Runtime, import, build, and editor diagnostics appear here." = "运行时、导入、构建和编辑器诊断会显示在这里。";
 "No matching console messages" = "没有匹配的控制台消息";
 "Enable a severity filter to show messages." = "启用至少一种严重级别以显示消息。";

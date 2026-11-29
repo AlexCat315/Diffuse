@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 
 use cove_graphics::rhi::{
     AttachmentBlendState, BindingLayout, BindingResource, BindingSet, BindingSetDescriptor,
-    BindingSetEntry, BlendFactor, BlendOperation, Buffer, ColorAttachmentDescriptor, CommandBuffer,
-    CompareOp, CullMode, DepthStencilState, Device, GraphicsPipeline, PipelineLayout,
-    PipelineLayoutDescriptor, RasterizationState, RenderColorTarget, RenderDepthTarget,
-    RenderPassDescriptor, RhiError, RhiResult, ScissorRect, ShaderModule, Texture, Viewport,
+    BindingSetEntry, BlendFactor, BlendOperation, Buffer, ColorAttachmentDescriptor,
+    ColorLoadAction, CommandBuffer, CompareOp, CullMode, DepthLoadAction, DepthStencilState,
+    Device, GraphicsPipeline, PipelineLayout, PipelineLayoutDescriptor, RasterizationState,
+    RenderColorTarget, RenderDepthTarget, RenderPassDescriptor, RhiError, RhiResult, ScissorRect,
+    ShaderModule, Texture, Viewport,
 };
 use diffuse_math::simd::simd_compat::{
     Float3, Float4, UInt4, simd_cross, simd_length, simd_normalize,
@@ -377,8 +378,11 @@ impl NativeParticlePass {
         commands: &mut CommandBuffer,
     ) {
         commands.render_pass(
-            RenderPassDescriptor::new(vec![RenderColorTarget::new(color)])
-                .with_depth(RenderDepthTarget::new(depth)),
+            RenderPassDescriptor::new(vec![RenderColorTarget {
+                load_action: ColorLoadAction::Load,
+                ..RenderColorTarget::new(color)
+            }])
+            .with_depth(RenderDepthTarget::new(depth).with_load_action(DepthLoadAction::Load)),
             |pass| {
                 pass.set_viewport(Viewport::new(size.width as f64, size.height as f64));
                 pass.set_scissor(ScissorRect::new(size.width as i64, size.height as i64));

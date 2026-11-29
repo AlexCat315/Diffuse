@@ -14,7 +14,7 @@ use crate::contract::host_permissions::PluginHostPermissions;
 use crate::contract::requirements::PluginRequirement;
 use crate::contract::resources::{PluginResource, PluginRuntimeDeclaration};
 use crate::contribution::registry::{ContributionDescriptor, ContributionPointRegistry};
-use crate::pattern::{has_whitespace, is_blank, lower_capability, lower_dot};
+use crate::pattern::{has_whitespace, is_blank, lower_capability, lower_dot_dash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PluginImportPermission {
@@ -369,7 +369,7 @@ impl PluginManifestValidator {
                 "package".to_string(),
             ));
         }
-        if !lower_dot(&manifest.id, 3, 64) {
+        if !lower_dot_dash(&manifest.id, 3, 64) {
             return Err(PluginManifestValidationError::InvalidIdentifier);
         }
         if manifest.version <= 0 {
@@ -441,7 +441,7 @@ impl PluginManifestValidator {
         }
         match requirement.kind {
             crate::contract::requirements::PluginRequirementKind::Plugin => {
-                if !lower_dot(&requirement.id, 3, 64) {
+                if !lower_dot_dash(&requirement.id, 3, 64) {
                     return Err(PluginManifestValidationError::InvalidRequirement(
                         requirement.id.clone(),
                     ));

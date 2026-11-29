@@ -93,6 +93,8 @@ pub struct NativeRenderer {
     state: Mutex<RendererFrameState>,
     window_target: Option<NativeWindowTarget>,
     targets: Mutex<Option<NativeRenderTargets>>,
+    target_sizing: ViewportTargetSizing,
+    target_clock: std::time::Instant,
     viewport_mips: Mutex<Option<NativeViewportMipChain>>,
     viewport_publication: Mutex<ViewportSurfacePublication>,
 }
@@ -260,6 +262,8 @@ impl NativeRenderer {
             state: Mutex::new(RendererFrameState::new()),
             window_target,
             targets: Mutex::new(None),
+            target_sizing: ViewportTargetSizing::new(),
+            target_clock: std::time::Instant::now(),
             viewport_mips: Mutex::new(None),
             viewport_publication: Mutex::new(ViewportSurfacePublication::default()),
         })
@@ -383,8 +387,7 @@ impl NativeRenderer {
     fn render_frame(&mut self, packet: &RenderPacket) -> RhiResult<()> {
         let start = std::time::Instant::now();
         let matrices = NativePacketValidation::validate(packet)?;
-        let ui_provider = self.in_game_ui.as_deref();
-        if !packet.in_game_canvas.commands.is_empty() && ui_provider.is_none() {
+        if !packet.in_game_canvas.commands.is_empty() && self.in_game_ui.is_none() {
             return Err(RhiError::unsupported_feature(
                 "script HUD requires an installed in-game UI provider",
             ));
@@ -409,6 +412,7 @@ impl NativeRenderer {
         );
         self.shadows.ensure_targets(&shadow_plan)?;
         self.ensure_targets(packet.drawable_size, hdr)?;
+        let ui_provider = self.in_game_ui.as_deref();
         let targets_guard = self
             .targets
             .lock()
@@ -1095,7 +1099,7 @@ impl NativeRenderer {
         Ok(outcome.recording)
     }
 
-    fn ensure_targets(&self, size: RenderDrawableSize, hdr: bool) -> RhiResult<()> {
+    fn ensure_targets(&mut self, size: RenderDrawableSize, hdr: bool) -> RhiResult<()> {
         if let Some(window_target) = &self.window_target {
             window_target.configure(size)?;
         }
@@ -1118,15 +1122,11 @@ impl NativeRenderer {
             previous.width.max(post_size.map_or(0, |size| size.width)),
             previous.height.max(post_size.map_or(0, |size| size.height)),
         );
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs_f64())
-            .unwrap_or_default();
-        let mut sizing = ViewportTargetSizing::new();
         let capacity = if self.window_target.is_some() && !hdr {
             size
         } else {
-            sizing.capacity(current, size, now)
+            self.target_sizing
+                .capacity(current, size, self.target_clock.elapsed().as_secs_f64())
         };
         if guard
             .as_ref()

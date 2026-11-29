@@ -2,9 +2,13 @@
 //!
 //! Formatting a document through the language's format entry point.
 
+use std::sync::Arc;
+
 use diffuse_plugin::host::plugin_host_rpc::PluginPreparedCapabilityResult;
 
 use crate::application::editor_application::EditorApplication;
+use crate::contributions::languages::LanguageFormat;
+use crate::contributions::runtime_access::PluginRuntimeAccess;
 
 /// Why a format request produced nothing.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -19,62 +23,64 @@ pub enum DocumentFormattingError {
     Runtime(String),
 }
 
+/// A language format capability that can be invoked off the editor thread.
+pub struct DocumentFormatter {
+    language_id: String,
+    contribution: LanguageFormat,
+    runtime: Arc<PluginRuntimeAccess>,
+}
+
+impl DocumentFormatter {
+    pub fn format(&self, text: &str) -> Result<String, DocumentFormattingError> {
+        if text.len() > 64 * 1_024 {
+            return Err(DocumentFormattingError::InputTooLarge);
+        }
+        let event = format!("onLanguage:{}", self.language_id);
+        let (binding, client) = self
+            .runtime
+            .resolve(&self.contribution.plugin_id, &event)
+            .map_err(|error| DocumentFormattingError::Runtime(error.to_string()))?;
+        let input = serde_json::to_vec(&serde_json::json!({ "text": text }))
+            .map_err(|error| DocumentFormattingError::Runtime(error.to_string()))?;
+        let capability = format!(
+            "{}.{}",
+            self.contribution.plugin_id, self.contribution.entry_point
+        );
+        let result = client
+            .prepare_capability(&binding, &capability, &input, None)
+            .map_err(|error| DocumentFormattingError::Runtime(error.to_string()))?;
+        let PluginPreparedCapabilityResult::Read(data) = result else {
+            return Err(DocumentFormattingError::UnexpectedResult);
+        };
+        serde_json::from_slice::<String>(&data)
+            .map_err(|_| DocumentFormattingError::UnexpectedResult)
+    }
+}
+
 impl EditorApplication {
-    /// Runs the language's format entry point when its package is mounted.
-    /// `None` means a language without a contribution or a disabled package:
-    /// the document stays unchanged.
+    pub fn document_formatter(&self, language_id: &str) -> Option<DocumentFormatter> {
+        let contribution = self.language_catalog().format(Some(language_id))?;
+        if !self
+            .enabled_plugin_manifests()
+            .contains_key(&contribution.plugin_id)
+        {
+            return None;
+        }
+        Some(DocumentFormatter {
+            language_id: language_id.to_owned(),
+            contribution,
+            runtime: self.plugin_session.runtime.clone(),
+        })
+    }
+
+    /// Runs the enabled language plugin's formatter on the calling thread.
     pub fn format_document(
         &self,
         language_id: &str,
         text: &str,
     ) -> Result<Option<String>, DocumentFormattingError> {
-        let Some(format) = self.language_catalog().format(Some(language_id)) else {
-            return Ok(None);
-        };
-        if !self
-            .enabled_plugin_manifests()
-            .contains_key(&format.plugin_id)
-        {
-            return Ok(None);
-        }
-        if text.len() > 64 * 1_024 {
-            return Err(DocumentFormattingError::InputTooLarge);
-        }
-        let event = format!("onLanguage:{language_id}");
-        let (binding, client) = self
-            .plugin_session
-            .runtime
-            .resolve(&format.plugin_id, &event)
-            .map_err(|error| DocumentFormattingError::Runtime(error.to_string()))?;
-        if !self
-            .plugin_session
-            .manager
-            .active_bindings()
-            .contains_key(&format.plugin_id)
-        {
-            return Err(DocumentFormattingError::Unavailable);
-        }
-        if self
-            .plugin_session
-            .hosts
-            .existing(&format.plugin_id)
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let input = serde_json::to_vec(&serde_json::json!({ "text": text }))
-            .map_err(|error| DocumentFormattingError::Runtime(error.to_string()))?;
-        let capability_id = format!("{}.{}", format.plugin_id, format.entry_point);
-        let result = client
-            .prepare_capability(&binding, &capability_id, &input, None)
-            .map_err(|error| DocumentFormattingError::Runtime(error.to_string()))?;
-        // Read results cross the host as JSON; the capability returns the
-        // formatted text as a JSON string.
-        let PluginPreparedCapabilityResult::Read(data) = result else {
-            return Err(DocumentFormattingError::UnexpectedResult);
-        };
-        serde_json::from_slice::<String>(&data)
-            .map(Some)
-            .map_err(|_| DocumentFormattingError::UnexpectedResult)
+        self.document_formatter(language_id)
+            .map(|formatter| formatter.format(text))
+            .transpose()
     }
 }

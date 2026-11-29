@@ -1,7 +1,11 @@
 //! Operation status from `Editor/Sources/EditorCore/Application/Workbench.swift`.
 
+use std::path::Path;
+
 use crate::application::editor_application::EditorApplication;
+use crate::scripting::rust_analyzer::language::editing::file_url_path;
 use crate::scripting::rust_analyzer::language::script_language_models::ScriptDefinitionLocation;
+use crate::scripting::rust_analyzer::language::script_language_position::ScriptLanguagePosition;
 use crate::scripting::toolchain::editing_preferences::SwiftEditingPreferences;
 use crate::state::workspace::editor_workbench_state::EditorScriptNavigationRequest;
 use crate::version_control::model::VersionControlChange;
@@ -52,22 +56,28 @@ impl EditorApplication {
     /// `openSwiftLocation(_:)` — opens a language-service location: a script, or
     /// any script source file in the project.
     pub fn open_swift_location(&self, location: &ScriptDefinitionLocation) -> bool {
-        let mut id = location.script_id.clone();
-        if id.is_none() {
-            if let Some(path) = location.document_uri.strip_prefix("file://")
-                && let Some(document_path) = self.workstation.document_path_for(std::path::Path::new(path))
-            {
-                self.workstation.documents.open(&document_path);
-                id = self.workstation.script_id_for_document(&document_path);
-            }
+        if let Some(id) = &location.script_id {
+            return self.open_script_position(id.clone(), location.span.start);
         }
-        let Some(id) = id else {
+        file_url_path(&location.document_uri)
+            .is_some_and(|path| self.open_project_location(&path, location.span.start))
+    }
+
+    /// Opens a compiler diagnostic with a path supplied by the project task.
+    pub fn open_project_location(&self, path: &Path, position: ScriptLanguagePosition) -> bool {
+        let Some(document) = self.workstation.document_path_for(path) else {
             return false;
         };
+        self.open_document(&document);
+        self.workstation.script_id_for_document(&document)
+            .is_some_and(|id| self.open_script_position(id, position))
+    }
+
+    fn open_script_position(&self, id: String, position: ScriptLanguagePosition) -> bool {
         self.navigate_to_issue(&EditorIssueTarget::Script {
             id,
-            line: location.span.start.line as i64,
-            column: location.span.start.character as i64,
+            line: position.line as i64,
+            column: position.character as i64,
         });
         true
     }

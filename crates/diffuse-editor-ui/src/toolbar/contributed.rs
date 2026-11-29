@@ -34,15 +34,20 @@ impl PluginToolbar {
 
 impl View for PluginToolbar {
     fn body(&self, _scope: &Scope) -> AnyView {
-        let bundle = EditorAppResourceBundle::bundle().root();
+        let bundle = EditorAppResourceBundle::bundle_if_available();
         let buttons = self
             .items
             .iter()
             .map(|item| {
-                let resource = BundleImageResource::svg(
-                    item.icon.clone(),
-                    bundle.to_path_buf(),
-                    Some(PathBuf::from("ToolbarIcons")),
+                let resource = bundle.map_or_else(
+                    cove_ui_compose::primitives::media::ui_icons::action::more_horizontal,
+                    |bundle| {
+                        BundleImageResource::svg(
+                            item.icon.clone(),
+                            bundle.root().to_path_buf(),
+                            Some(PathBuf::from("ToolbarIcons")),
+                        )
+                    },
                 );
                 let command = self.on_command.clone();
                 let plugin_id = item.command.plugin_id.clone();

@@ -46,12 +46,13 @@ impl EditorApplication {
         let changes = self.plugin_session.watched_changes.clone();
         let mut monitor = super::monitor::PluginPackageMonitor::new();
         monitor.set_packages(self.plugin_package_urls());
+        let wake = self.background_display_waker();
         monitor.start(interval, move |ids| {
             changes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .extend(ids);
-            cove_runtime::scene::wake_scene_thread();
+            wake();
         });
         state.package_monitor = Some(monitor);
         drop(state);
@@ -74,8 +75,17 @@ impl EditorApplication {
     }
 
     pub fn poll_watched_plugin_packages(self: &Rc<Self>) {
+        self.apply_pending_plugin_effects();
         if self.plugin_session.is_updating() {
             return;
+        }
+        if self
+            .plugin_session
+            .runtime_projection_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+            && let Err(error) = self.synchronize_plugins()
+        {
+            self.log_warning("Plugin projection failed", error.to_string());
         }
         let ids = std::mem::take(
             &mut *self

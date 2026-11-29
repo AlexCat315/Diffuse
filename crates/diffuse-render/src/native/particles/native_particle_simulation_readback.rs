@@ -72,12 +72,6 @@ impl NativeParticleSimulationReadback {
         })
     }
 
-    /// Swift's `deinit` destroys both readback buffers.
-    pub fn destroy(&self) {
-        self.device.destroy_buffer(self.metadata);
-        self.device.destroy_buffer(self.events);
-    }
-
     pub fn read(&self) -> RhiResult<GPUParticleSimulationEventSnapshot> {
         let mut counters = GPUParticleSimulationMetadata::default();
         // SAFETY: `counters` is a live `#[repr(C)]` value; `read_buffer_data`
@@ -111,5 +105,12 @@ impl NativeParticleSimulationReadback {
             })
             .collect();
         Ok(counters.snapshot(self.slot, self.emitter, self.capacity, records))
+    }
+}
+
+impl Drop for NativeParticleSimulationReadback {
+    fn drop(&mut self) {
+        self.device.destroy_buffer(self.metadata);
+        self.device.destroy_buffer(self.events);
     }
 }

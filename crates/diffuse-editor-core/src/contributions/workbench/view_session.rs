@@ -1,15 +1,15 @@
 //! Translation of
 //! `Editor/Sources/EditorCore/Contributions/Workbench/ViewSession.swift`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use diffuse_plugin::PluginError;
 use diffuse_plugin::contract::plugin_json::PluginJSON;
 use diffuse_plugin::contribution::workbench::tree::{UINode, UINodeKind};
 use diffuse_plugin::contribution::workbench::view::{PluginViewResult, UIEffect, UIEvent};
+use std::error::Error;
 
 use crate::application::plugins::ui_queue::PluginUIQueue;
 use crate::contributions::workbench::contributed::{ContributedPanel, WorkbenchCatalog};
@@ -55,22 +55,25 @@ pub struct PluginViewSnapshot {
     pub failure: Option<String>,
 }
 
-/// The value both the session and the host read for one view. `invoke` runs on
-/// the calling thread (Swift awaited a main-actor task); the UI queue only
-/// carries debounced events and refreshes.
+pub type PluginViewInvoke = Arc<
+    dyn Fn(
+            Option<&PluginJSON>,
+            Option<&UIEvent>,
+        ) -> Result<PluginViewResult, Box<dyn Error + Send + Sync>>
+        + Send
+        + Sync,
+>;
+
+/// The value both the session and the host read for one view. Hosted sessions
+/// invoke capabilities on a worker in the order the UI sent them.
 pub struct PluginViewSession {
     source: PluginContentSource,
-    invoke: Arc<
-        dyn Fn(Option<&PluginJSON>, Option<&UIEvent>) -> Result<PluginViewResult, PluginError>
-            + Send
-            + Sync,
-    >,
+    invoke: PluginViewInvoke,
     ui_queue: Arc<PluginUIQueue>,
     state: Mutex<SessionState>,
     effect_handler: Mutex<Option<Arc<dyn Fn(Vec<UIEffect>) + Send + Sync>>>,
     observers: Mutex<BTreeMap<u64, Arc<dyn Fn() + Send + Sync>>>,
     next_observer: AtomicU64,
-    invoke_lock: Mutex<()>,
 }
 
 struct SessionState {
@@ -78,7 +81,7 @@ struct SessionState {
     values: BTreeMap<String, PluginJSON>,
     plugin_values: BTreeMap<String, PluginJSON>,
     state_json: Option<PluginJSON>,
-    pending: usize,
+    pending: VecDeque<(u64, Option<UIEvent>)>,
     is_cancelled: bool,
     refresh_generation: u64,
     change_generation: u64,
@@ -90,11 +93,7 @@ impl PluginViewSession {
 
     pub fn new(
         source: PluginContentSource,
-        invoke: Arc<
-            dyn Fn(Option<&PluginJSON>, Option<&UIEvent>) -> Result<PluginViewResult, PluginError>
-                + Send
-                + Sync,
-        >,
+        invoke: PluginViewInvoke,
         ui_queue: Arc<PluginUIQueue>,
     ) -> Self {
         PluginViewSession {
@@ -106,7 +105,7 @@ impl PluginViewSession {
                 values: BTreeMap::new(),
                 plugin_values: BTreeMap::new(),
                 state_json: None,
-                pending: 0,
+                pending: VecDeque::new(),
                 is_cancelled: false,
                 refresh_generation: 0,
                 change_generation: 0,
@@ -114,8 +113,16 @@ impl PluginViewSession {
             effect_handler: Mutex::new(None),
             observers: Mutex::new(BTreeMap::new()),
             next_observer: AtomicU64::new(0),
-            invoke_lock: Mutex::new(()),
         }
+    }
+
+    pub fn value(&self, id: &str) -> Option<PluginJSON> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values
+            .get(id)
+            .cloned()
     }
 
     pub fn source(&self) -> &PluginContentSource {
@@ -224,16 +231,13 @@ impl PluginViewSession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.is_cancelled = true;
+        state.pending.clear();
         state.refresh_generation = state.refresh_generation.wrapping_add(1);
         state.change_generation = state.change_generation.wrapping_add(1);
     }
 
     fn enqueue(self: &Arc<Self>, event: Option<UIEvent>) {
-        let _invoke = self
-            .invoke_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (state_json, values, refresh_generation, cancelled) = {
+        {
             let mut state = self
                 .state
                 .lock()
@@ -242,107 +246,98 @@ impl PluginViewSession {
                 return;
             }
             state.refresh_generation = state.refresh_generation.wrapping_add(1);
-            let refresh_generation = state.refresh_generation;
-            state.pending += 1;
-            (
-                state.state_json.clone(),
-                state.values.clone(),
-                refresh_generation,
-                state.is_cancelled,
-            )
-        };
-        if cancelled {
-            return;
+            let generation = state.refresh_generation;
+            state.pending.push_back((generation, event));
+            if state.snapshot.is_busy {
+                return;
+            }
+            state.snapshot.is_busy = true;
         }
-        self.publish_snapshot_mutation(|snapshot| snapshot.is_busy = true);
+        self.send_notification();
+        let session = self.clone();
+        std::thread::spawn(move || session.run_queued());
+    }
 
-        let event_with_values = event.map(|mut event| {
-            event.values = values.clone();
-            event
-        });
-        let result = Some((self.invoke)(
-            state_json.as_ref(),
-            event_with_values.as_ref(),
-        ));
-        let still_current = {
+    fn run_queued(self: Arc<Self>) {
+        loop {
+            let request = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((generation, event)) = state.pending.pop_front() {
+                    Some((generation, event, state.state_json.clone()))
+                } else {
+                    state.snapshot.is_busy = false;
+                    None
+                }
+            };
+            let Some((generation, event, state_json)) = request else {
+                self.send_notification();
+                return;
+            };
+            let result = (self.invoke)(state_json.as_ref(), event.as_ref());
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.pending = state.pending.saturating_sub(1);
-            let busy = state.pending > 0;
-            state.snapshot.is_busy = busy;
-            !state.is_cancelled && state.refresh_generation == refresh_generation
-        };
-        if !still_current {
-            self.publish(|_| {});
-            return;
-        }
-        match result {
-            Some(Ok(result)) => {
-                let after_event = event_with_values.is_some();
-                {
-                    let mut state = self
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(next) = result.state.clone() {
-                        state.state_json = Some(next);
+            if state.is_cancelled {
+                continue;
+            }
+            match result {
+                Ok(result) => {
+                    if result.state.is_some() {
+                        state.state_json = result.state;
                     }
                     let SessionState {
                         values,
                         plugin_values,
                         ..
                     } = &mut *state;
-                    Self::adopt_values(&result.ui, after_event, values, plugin_values);
-                    state.snapshot.ui = Some(result.ui.clone());
+                    Self::adopt_values(&result.ui, event.is_some(), values, plugin_values);
+                    state.snapshot.ui = Some(result.ui);
                     state.snapshot.failure = None;
-                    if state.pending == 0 {
-                        state.snapshot.is_busy = false;
+                    drop(state);
+                    self.send_notification();
+                    let handler = self
+                        .effect_handler
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    if let Some(handler) = handler {
+                        handler(result.effects);
+                    }
+                    if let Some(milliseconds) = result.refresh_after_milliseconds {
+                        self.schedule_refresh(generation, milliseconds);
                     }
                 }
-                self.publish(|_| {});
-                let effects = self
-                    .effect_handler
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(handler) = effects {
-                    handler(result.effects);
-                }
-                if let Some(milliseconds) = result.refresh_after_milliseconds {
-                    let session = self.clone();
-                    let ui_queue = self.ui_queue.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(milliseconds.max(0) as u64));
-                        let current = session
-                            .state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .refresh_generation;
-                        if current != refresh_generation {
-                            return;
-                        }
-                        let work = Arc::new(move || session.render());
-                        ui_queue.schedule(work);
-                    });
+                Err(error) => {
+                    state.snapshot.failure = Some(error.to_string());
+                    drop(state);
+                    self.send_notification();
                 }
             }
-            Some(Err(error)) => {
-                {
-                    let mut state = self
+        }
+    }
+
+    fn schedule_refresh(self: &Arc<Self>, generation: u64, milliseconds: i64) {
+        let session = Arc::downgrade(self);
+        let ui_queue = self.ui_queue.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(milliseconds.max(0) as u64));
+            ui_queue.schedule(Arc::new(move || {
+                if let Some(session) = session.upgrade() {
+                    let current = session
                         .state
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.snapshot.failure = Some(error.to_string());
-                    if state.pending == 0 {
-                        state.snapshot.is_busy = false;
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .refresh_generation;
+                    if current == generation {
+                        session.render();
                     }
                 }
-                self.publish(|_| {});
-            }
-            None => {}
-        }
+            }));
+        });
     }
 
     /// Carries out a result's effects; installed by the workbench.
@@ -386,39 +381,6 @@ impl PluginViewSession {
             .filter_map(|(id, value)| value.map(|value| (id, value)))
             .collect();
         *values = next;
-    }
-
-    fn publish(&self, change: impl FnOnce(&mut PluginViewSnapshot)) {
-        self.publish_snapshot_mutation(change);
-    }
-
-    fn publish_snapshot_mutation(&self, change: impl FnOnce(&mut PluginViewSnapshot)) {
-        let changed = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut next = state.snapshot.clone();
-            change(&mut next);
-            if next == state.snapshot {
-                false
-            } else {
-                state.snapshot = next;
-                true
-            }
-        };
-        if changed {
-            let handlers: Vec<Arc<dyn Fn() + Send + Sync>> = self
-                .observers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .values()
-                .cloned()
-                .collect();
-            for handler in handlers {
-                handler();
-            }
-        }
     }
 
     /// Swift's `publisher.send()`: value edits are not part of the snapshot but
@@ -495,5 +457,104 @@ fn collect_values(node: &UINode, values: &mut BTreeMap<String, Option<PluginJSON
         | UINodeKind::Progress(_)
         | UINodeKind::Button(_)
         | UINodeKind::Table(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use diffuse_plugin::contribution::workbench::tree::Text;
+
+    use super::*;
+
+    #[test]
+    fn queued_view_events_keep_their_values_and_publish_the_last_tree_on_failure() {
+        let (actions, action_rx) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let resume_rx = Mutex::new(resume_rx);
+        let source = PluginContentSource::Document(
+            ContributedDocumentView {
+                plugin_id: "test.documents".into(),
+                id: "preview".into(),
+                title: "Preview".into(),
+                extensions: vec!["txt".into()],
+                entry_point: "render".into(),
+            },
+            "notes.txt".into(),
+        );
+        let session = Arc::new(PluginViewSession::new(
+            source,
+            Arc::new(move |state, event| {
+                let value = event.and_then(|event| event.values.get("field")).cloned();
+                actions.send((state.cloned(), value.clone())).unwrap();
+                if event.is_none() {
+                    resume_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(3))
+                        .unwrap();
+                }
+                if event.is_some_and(|event| event.action == "fail") {
+                    return Err(std::io::Error::other("render failed").into());
+                }
+                let title = value
+                    .as_ref()
+                    .and_then(PluginJSON::string_value)
+                    .unwrap_or("initial");
+                let ui = UINode::new(UINodeKind::Text(Text {
+                    text: title.to_owned(),
+                    ..Text::default()
+                }));
+                Ok(PluginViewResult::new(
+                    Some(PluginJSON::String(title.to_owned())),
+                    ui,
+                    vec![],
+                ))
+            }),
+            Arc::new(PluginUIQueue::new()),
+        ));
+        let (updates, update_rx) = mpsc::channel();
+        let observed = Arc::downgrade(&session);
+        session.register_observer(Arc::new(move || {
+            if let Some(session) = observed.upgrade() {
+                let _ = updates.send(session.snapshot());
+            }
+        }));
+
+        let timeout = Duration::from_secs(3);
+        session.render();
+        assert_eq!(action_rx.recv_timeout(timeout).unwrap(), (None, None));
+        assert!(session.snapshot().is_busy);
+        let one = PluginJSON::String("one".into());
+        let two = PluginJSON::String("two".into());
+        session.set_value(one.clone(), "field", None);
+        session.send("update", None, None);
+        session.set_value(two.clone(), "field", None);
+        session.send("fail", None, None);
+        resume.send(()).unwrap();
+
+        assert_eq!(
+            action_rx.recv_timeout(timeout).unwrap(),
+            (
+                Some(PluginJSON::String("initial".into())),
+                Some(one.clone())
+            )
+        );
+        assert_eq!(
+            action_rx.recv_timeout(timeout).unwrap(),
+            (Some(one), Some(two))
+        );
+        let final_snapshot = loop {
+            let snapshot = update_rx.recv_timeout(timeout).unwrap();
+            if snapshot.failure.is_some() && !snapshot.is_busy {
+                break snapshot;
+            }
+        };
+        assert_eq!(final_snapshot.failure.as_deref(), Some("render failed"));
+        let Some(UINodeKind::Text(text)) = final_snapshot.ui.map(|node| node.kind) else {
+            panic!("last successful render was lost");
+        };
+        assert_eq!(text.text, "one");
     }
 }

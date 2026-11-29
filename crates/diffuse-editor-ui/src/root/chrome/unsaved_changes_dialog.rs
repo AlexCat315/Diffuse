@@ -1,28 +1,34 @@
 //! `Editor/Sources/EditorUI/Root/Chrome/UnsavedChangesDialog.swift`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use cove_platform::WindowId;
 use cove_ui::hosts::desktop::application::composition::AppDisplayHandleHolder;
-use cove_ui_compose::modifiers::layout::{LayoutFrameExt, PaddingExt};
+use cove_ui_compose::core_exports::cove_imaging::BundleImageResource;
+use cove_ui_compose::modifiers::layout::{EdgeInsets, FlexExt, LayoutFrameExt, PaddingExt};
 use cove_ui_compose::modifiers::style::AppearanceExt;
 use cove_ui_compose::primitives::controls::{Button, ButtonRole};
+use cove_ui_compose::primitives::media::Icon;
 use cove_ui_compose::primitives::overlays::ShortcutHost;
 use cove_ui_compose::primitives::text::Text;
+use cove_ui_compose::scene_core::{Align, FlexDirection, Justify, Wrap};
 use cove_ui_compose::theme::styles::buttons::{ButtonStyleViewExt, ghost, primary, secondary};
 use cove_ui_compose::theme::{SemanticColorRef, SemanticFontRef, SemanticStyleViewExt};
 use cove_ui_compose::{
-    AnyView, Column, HorizontalAlignment, Row, Scancode, Scope, Spacer, TupleView,
+    AnyView, BoxView, Column, HorizontalAlignment, Row, Scancode, Scope, Spacer, TupleView,
     VerticalAlignment, View,
 };
 use diffuse_editor_core::application::editor_application::EditorApplication;
 use diffuse_editor_core::state::editor_reducer::EditorAction;
-use diffuse_editor_core::state::editor_state::{EditorPendingCloseRequest, EditorPendingDocumentAction};
+use diffuse_editor_core::state::editor_state::{
+    EditorPendingCloseRequest, EditorPendingDocumentAction,
+};
 
 use super::modal_barrier::ModalBarrier;
 use crate::localization::localized;
 use crate::projects::editor_launch_context::EditorLaunchContext;
+use crate::resources_support::EditorAppResourceBundle;
 
 #[derive(Clone)]
 pub struct UnsavedChangesDialog {
@@ -90,15 +96,18 @@ impl View for UnsavedChangesDialog {
         let (message, discard, save) = match self.request.action {
             Close | CloseProject => (
                 "The project has unsaved scene, document or media changes. Save before closing?",
-                "Close Without Saving", "Save and Close",
+                "Close Without Saving",
+                "Save and Close",
             ),
             NewScene => (
                 "The scene has unsaved changes. Save before creating a new scene?",
-                "Discard and Create New", "Save and Create New",
+                "Discard and Create New",
+                "Save and Create New",
             ),
             OpenScene => (
                 "The scene has unsaved changes. Save before opening another scene?",
-                "Discard and Open", "Save and Open",
+                "Discard and Open",
+                "Save and Open",
             ),
         };
         let key_host = ShortcutHost::new({
@@ -114,28 +123,96 @@ impl View for UnsavedChangesDialog {
                 true
             }
         });
-        let actions = Row::new(VerticalAlignment::Center, 8.0, AnyView::new(TupleView::new(vec![
-            AnyView::new(Button::title(localized(discard), {
-                let dialog = self.clone();
-                move || dialog.discard_and_proceed()
-            }).role(ButtonRole::Destructive).button_style(secondary())),
-            AnyView::new(Spacer::default()),
-            AnyView::new(Button::title(localized("Cancel"), {
-                let dialog = self.clone();
-                move || dialog.cancel()
-            }).button_style(ghost())),
-            AnyView::new(Button::title(localized(save), {
-                let dialog = self.clone();
-                move || dialog.save_and_proceed()
-            }).button_style(primary())),
-        ])));
-        let content = Column::new(HorizontalAlignment::Leading, 12.0, AnyView::new(TupleView::new(vec![
-            AnyView::new(key_host),
-            AnyView::new(Text::new(localized("Unsaved Changes")).semantic_font(SemanticFontRef::headline())),
-            AnyView::new(Text::new(localized(message)).semantic_foreground(SemanticColorRef::on_surface_variant())),
-            AnyView::new(actions),
-        ]))).padding(20.0).frame_width(440.0)
-            .semantic_background(SemanticColorRef::surface_floating()).corner_radius(14.0);
+        let actions = Row::new(
+            VerticalAlignment::Center,
+            8.0,
+            AnyView::new(TupleView::new(vec![
+                AnyView::new(
+                    Button::title(localized(discard), {
+                        let dialog = self.clone();
+                        move || dialog.discard_and_proceed()
+                    })
+                    .role(ButtonRole::Destructive)
+                    .button_style(secondary()),
+                ),
+                AnyView::new(Spacer::default()),
+                AnyView::new(
+                    Button::title(localized("Cancel"), {
+                        let dialog = self.clone();
+                        move || dialog.cancel()
+                    })
+                    .button_style(ghost()),
+                ),
+                AnyView::new(
+                    Button::title(localized(save), {
+                        let dialog = self.clone();
+                        move || dialog.save_and_proceed()
+                    })
+                    .button_style(primary()),
+                ),
+            ])),
+        );
+        let warning = Icon::with_semantic(
+            BundleImageResource::svg(
+                "warning",
+                EditorAppResourceBundle::bundle().root().to_path_buf(),
+                Some(PathBuf::from("PanelIcons")),
+            ),
+            20.0,
+            SemanticColorRef::warning(),
+        );
+        let warning_badge = BoxView::new(
+            FlexDirection::Row,
+            Align::Center,
+            Justify::Center,
+            Wrap::NoWrap,
+            0.0,
+            AnyView::new(warning),
+        )
+        .frame_width(36.0)
+        .frame_height(36.0)
+        .semantic_background(SemanticColorRef::warning().opacity(0.14))
+        .corner_radius(10.0);
+        let description = Column::new(
+            HorizontalAlignment::Leading,
+            5.0,
+            AnyView::new(TupleView::new(vec![
+                AnyView::new(
+                    Text::new(localized("Unsaved Changes"))
+                        .semantic_font(SemanticFontRef::headline())
+                        .semantic_foreground(SemanticColorRef::on_surface()),
+                ),
+                AnyView::new(
+                    Text::new(localized(message))
+                        .semantic_font(SemanticFontRef::body())
+                        .semantic_foreground(SemanticColorRef::on_surface_variant())
+                        .line_height(20.0),
+                ),
+            ])),
+        )
+        .flex_with(1.0, 1.0, None);
+        let heading = Row::new(
+            VerticalAlignment::Top,
+            12.0,
+            AnyView::new(TupleView::new(vec![
+                AnyView::new(warning_badge),
+                AnyView::new(description),
+            ])),
+        )
+        .padding_insets(EdgeInsets::new(20.0, 20.0, 18.0, 20.0));
+        let content = Column::new(
+            HorizontalAlignment::Leading,
+            0.0,
+            AnyView::new(TupleView::new(vec![
+                AnyView::new(key_host),
+                AnyView::new(heading),
+                AnyView::new(actions.padding_insets(EdgeInsets::new(0.0, 20.0, 16.0, 20.0))),
+            ])),
+        )
+        .frame_width(440.0)
+        .semantic_background(SemanticColorRef::surface_floating())
+        .corner_radius(14.0)
+        .semantic_border(SemanticColorRef::border(), 1.0);
         AnyView::new(ModalBarrier::new(AnyView::new(content)))
     }
 }

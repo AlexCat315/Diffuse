@@ -20,14 +20,14 @@ use crate::panels::shared::editor_panel_components::{
     EditorPanelEmptyState, EditorPanelIconButton, EditorPanelToolbar,
 };
 
-struct TaskObservation {
+pub(crate) struct TaskObservation {
     model: Arc<EditorTasks>,
-    snapshot: State<TaskSnapshot>,
+    pub(crate) snapshot: State<TaskSnapshot>,
     token: u64,
 }
 
 impl TaskObservation {
-    fn new(model: Arc<EditorTasks>) -> Self {
+    pub(crate) fn new(model: Arc<EditorTasks>) -> Self {
         let snapshot = State::new(model.snapshot());
         let observed = snapshot.clone();
         let weak = Arc::downgrade(&model);

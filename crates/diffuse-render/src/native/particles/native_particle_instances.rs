@@ -18,7 +18,6 @@ use crate::core::particles::particle_instance_gpu_data::{
 use crate::native::lighting::native_lighting_resources::NativeUniformUpload;
 use crate::native::passes::native_compute_pass::NativeComputePass;
 
-#[derive(Clone)]
 pub struct NativeParticleSourceBuffer {
     pub device: Arc<Device>,
     pub buffer: Buffer,
@@ -45,9 +44,10 @@ impl NativeParticleSourceBuffer {
             capacity,
         })
     }
+}
 
-    /// Swift's `deinit` destroys the buffer.
-    pub fn destroy(&self) {
+impl Drop for NativeParticleSourceBuffer {
+    fn drop(&mut self) {
         self.device.destroy_buffer(self.buffer);
     }
 }
@@ -75,16 +75,17 @@ impl NativeParticleSortBuffer {
             capacity,
         })
     }
+}
 
-    /// Swift's `deinit` destroys the buffer.
-    pub fn destroy(&self) {
+impl Drop for NativeParticleSortBuffer {
+    fn drop(&mut self) {
         self.device.destroy_buffer(self.buffer);
     }
 }
 
 #[derive(Default)]
 pub struct NativeParticleSimulationRender {
-    pub source: Option<NativeParticleSourceBuffer>,
+    pub source: Option<Arc<NativeParticleSourceBuffer>>,
     pub batches: Vec<ParticleRenderBatch>,
     pub instance_count: usize,
 }

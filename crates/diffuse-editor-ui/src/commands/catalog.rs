@@ -982,6 +982,11 @@ impl<'a> Builder<'a> {
                 "files explorer 文件",
                 EditorCommand::ShowPanel("files".to_string()),
             ),
+            panel(
+                "source-control",
+                "git lore version control 源码管理 版本控制",
+                EditorCommand::ShowPanel("source-control".to_string()),
+            ),
             self.panel_entry(
                 "inspector.show",
                 "inspector",

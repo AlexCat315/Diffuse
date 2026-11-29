@@ -7,12 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use diffuse_ai::planning::capability_draft_pipeline::CapabilityInvocationDraft;
 use diffuse_ai::semantic::scene_semantic_encoder::SceneSemanticEncoder;
-use diffuse_ai::tools::plugin_capability_executor::{PluginCapabilityExecutor, PluginQuerySnapshotProvider};
+use diffuse_ai::tools::plugin_capability_executor::{
+    PluginCapabilityExecutor, PluginQuerySnapshotProvider,
+};
 use diffuse_assets::swift_json;
+use diffuse_plugin::PluginError;
 use diffuse_plugin::base64_data::Data;
 use diffuse_plugin::contract::plugin_manifest::PluginImportPermission;
 use diffuse_plugin::contract::plugin_package::PluginPackageLoader;
@@ -21,7 +25,6 @@ use diffuse_plugin::host::plugin_host_process_client::PluginHostProcessClient;
 use diffuse_plugin::host::plugin_host_rpc::PluginQuerySnapshot;
 use diffuse_plugin::plugin_authorization::PluginAuthorizationRecord;
 use diffuse_plugin::plugin_authorization::PluginInspection;
-use diffuse_plugin::PluginError;
 
 use crate::application::editor_application::{EditorApplication, SendableAppHandle};
 use crate::application::plugins::editor_plugin_capability_error::EditorPluginCapabilityError;
@@ -41,14 +44,17 @@ impl EditorApplication {
             return None;
         }
         let app = SendableAppHandle(Rc::downgrade(self));
-        Some(std::sync::Arc::new(move |plugin_id: &str, revision: u64| {
-            let app = app.upgrade().ok_or_else(|| {
-                Box::new(EditorPluginCapabilityError::PluginNotEnabled(plugin_id.to_string()))
-                    as PluginSnapshotError
-            })?;
-            app.make_plugin_query_snapshot(plugin_id, revision)
-                .map_err(|error| error as PluginSnapshotError)
-        }))
+        Some(std::sync::Arc::new(
+            move |plugin_id: &str, revision: u64| {
+                let app = app.upgrade().ok_or_else(|| {
+                    Box::new(EditorPluginCapabilityError::PluginNotEnabled(
+                        plugin_id.to_string(),
+                    )) as PluginSnapshotError
+                })?;
+                app.make_plugin_query_snapshot(plugin_id, revision)
+                    .map_err(|error| error as PluginSnapshotError)
+            },
+        ))
     }
 
     /// `makePluginQuerySnapshot(pluginID:sceneRevision:)` — the bounded payloads
@@ -63,8 +69,9 @@ impl EditorApplication {
             borrowed.clone()
         };
         let executor = executor.ok_or_else(|| {
-            Box::new(EditorPluginCapabilityError::PluginNotEnabled(plugin_id.to_string()))
-                as PluginSnapshotError
+            Box::new(EditorPluginCapabilityError::PluginNotEnabled(
+                plugin_id.to_string(),
+            )) as PluginSnapshotError
         })?;
         let imports: BTreeSet<PluginImportPermission> = executor
             .required_imports(plugin_id)
@@ -77,10 +84,12 @@ impl EditorApplication {
         }
         let actual = self.scene.revision();
         if actual != scene_revision {
-            return Err(Box::new(EditorPluginCapabilityError::SceneRevisionChanged {
-                expected: scene_revision,
-                actual,
-            }));
+            return Err(Box::new(
+                EditorPluginCapabilityError::SceneRevisionChanged {
+                    expected: scene_revision,
+                    actual,
+                },
+            ));
         }
 
         let mut snapshot = PluginQuerySnapshot::new(scene_revision);
@@ -225,26 +234,63 @@ impl EditorApplication {
         use diffuse_plugin::contract::plugin_component_capability::PluginComponentCapability;
         use diffuse_plugin::host::plugin_host_rpc::PluginPreparedCapabilityResult;
         use diffuse_plugin::lifecycle::disposal::Registration;
-        use diffuse_plugin::lifecycle::status::{PluginRuntimeActivation, PluginRuntimeDriver};
+        use diffuse_plugin::lifecycle::status::{
+            PluginManagerError, PluginRuntimeActivation, PluginRuntimeDriver,
+        };
 
+        self.observe_plugin_view_content();
         let project_directory = self.project_directory.clone();
-        let scripts = self.workstation.scripts.manager().clone();
         let runtime = self.plugin_session.runtime.clone();
         let components = self.plugin_session.components.clone();
         let hosts = self.plugin_session.hosts.clone();
         let unload_hosts = hosts.clone();
         let stop_hosts = hosts.clone();
         let jobs = self.plugin_session.editor.jobs.clone();
+        let manager = Arc::downgrade(&self.plugin_session.manager);
+        let clients = Arc::downgrade(&self.plugin_session.hosts);
+        let runtime_projection = self.plugin_session.runtime_projection_pending.clone();
+        let wake = self.background_display_waker();
+        let activation = Mutex::new(());
+        runtime.configure(Arc::new(move |id, event| {
+            let manager = manager.upgrade().ok_or(PluginManagerError::Stopped)?;
+            let clients = clients.upgrade().ok_or(PluginManagerError::Stopped)?;
+            if let (Some(binding), Some(client)) =
+                (manager.active_binding(id), clients.existing(id))
+            {
+                return Ok((binding, client));
+            }
+
+            // Several editor tools can request the same delayed activation on
+            // workers. Serialize the lookup and activation as a single step.
+            let _activation = activation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let (Some(binding), Some(client)) =
+                (manager.active_binding(id), clients.existing(id))
+            {
+                return Ok((binding, client));
+            }
+            let result = manager.activate_event(event);
+            runtime_projection.store(true, Ordering::Release);
+            wake();
+            result?;
+            let binding = manager
+                .active_binding(id)
+                .ok_or_else(|| PluginManagerError::NotEnabled(id.to_owned()))?;
+            let client = clients
+                .existing(id)
+                .ok_or(PluginManagerError::RuntimeUnavailable)?;
+            Ok((binding, client))
+        }));
         self.plugin_session
             .manager
             .configure_runtime(PluginRuntimeDriver::new(
                 move |package, authorization| {
                     let context = Self::build_plugin_process_context(
                         &project_directory,
-                        &scripts,
                         &runtime,
                         &authorization,
-                    )?;
+                    );
                     let id = &authorization.plugin_id;
                     let client = hosts.client(id)?;
                     let binding = match client.load_plugin(&package, &authorization, Some(context))
@@ -260,15 +306,17 @@ impl EditorApplication {
                         id,
                     ) {
                         let capability = PluginComponentCapability::capability_id(id);
-                        if let Ok(PluginPreparedCapabilityResult::Read(payload)) =
-                            client.prepare_capability(
+                        if let Ok(PluginPreparedCapabilityResult::Read(payload)) = client
+                            .prepare_capability(
                                 &binding,
                                 &capability,
                                 PluginComponentCapability::input(),
                                 None,
                             )
                             && let Ok(declarations) =
-                                super::plugin_components::PluginComponentDeclaration::decode(&payload)
+                                super::plugin_components::PluginComponentDeclaration::decode(
+                                    &payload,
+                                )
                         {
                             components.set(declarations, id);
                         }
@@ -310,6 +358,9 @@ impl EditorApplication {
         use diffuse_capability::capability_contract::CapabilityExposurePolicy;
         use diffuse_intent::BuiltInTypedCapabilityCatalog;
 
+        self.plugin_session
+            .runtime_projection_pending
+            .swap(false, Ordering::AcqRel);
         let manager = &self.plugin_session.manager;
         self.refresh_contribution_snapshots();
         let bindings = manager.active_bindings();

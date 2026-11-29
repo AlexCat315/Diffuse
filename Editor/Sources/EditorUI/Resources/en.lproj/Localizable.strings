@@ -469,6 +469,7 @@
 "Search Properties" = "Search Properties";
 "No matching properties" = "No matching properties";
 "Search Console" = "Search Console";
+"Rust Diagnostics" = "Rust Diagnostics";
 "Runtime, import, build, and editor diagnostics appear here." = "Runtime, import, build, and editor diagnostics appear here.";
 "No matching console messages" = "No matching console messages";
 "Enable a severity filter to show messages." = "Enable a severity filter to show messages.";

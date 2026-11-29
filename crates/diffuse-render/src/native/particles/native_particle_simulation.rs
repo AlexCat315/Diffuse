@@ -80,9 +80,10 @@ impl NativeParticleSimulationState {
             }
         }
     }
+}
 
-    /// Swift's `deinit` destroys all four buffers.
-    pub fn destroy(&self) {
+impl Drop for NativeParticleSimulationState {
+    fn drop(&mut self) {
         for buffer in [self.state, self.compact, self.metadata, self.events] {
             self.device.destroy_buffer(buffer);
         }
@@ -107,11 +108,12 @@ impl NativeParticleSimulationKey {
     }
 }
 
+#[derive(Clone)]
 pub struct NativeParticleSimulationEntry {
-    pub state: NativeParticleSimulationState,
+    pub state: Arc<NativeParticleSimulationState>,
     pub workgroup_size: usize,
     pub initialized: bool,
-    pub sort: Option<NativeParticleSortBuffer>,
+    pub sort: Option<Arc<NativeParticleSortBuffer>>,
 }
 
 #[derive(Default)]
@@ -126,7 +128,7 @@ pub struct NativeParticleSimulation {
     device: Arc<Device>,
     programs: BTreeMap<usize, NativeParticleSimulationKernels>,
     instance_programs: BTreeMap<usize, NativeParticleInstanceKernels>,
-    pub source: Option<NativeParticleSourceBuffer>,
+    pub source: Option<Arc<NativeParticleSourceBuffer>>,
     pub entries: BTreeMap<NativeParticleSimulationKey, NativeParticleSimulationEntry>,
     pending: Vec<NativeParticleSimulationReadback>,
     report: GPUParticleSimulationEncodeReport,
@@ -145,26 +147,18 @@ impl NativeParticleSimulation {
         }
     }
 
-    /// Swift's `deinit` releases the resident programs, entries and source.
-    pub fn destroy(&self) {
+    pub fn destroy(&mut self) {
         for kernels in self.programs.values() {
             kernels.destroy();
         }
         for kernels in self.instance_programs.values() {
             kernels.destroy();
         }
-        for entry in self.entries.values() {
-            entry.state.destroy();
-            if let Some(sort) = &entry.sort {
-                sort.destroy();
-            }
-        }
-        if let Some(source) = &self.source {
-            source.destroy();
-        }
-        for readback in &self.pending {
-            readback.destroy();
-        }
+        self.programs.clear();
+        self.instance_programs.clear();
+        self.entries.clear();
+        self.source = None;
+        self.pending.clear();
     }
 
     pub fn prewarm(&mut self, workgroup_sizes: &[usize]) -> RhiResult<()> {
@@ -217,16 +211,12 @@ impl NativeParticleSimulation {
         if gpu_count > 0 {
             let required = gpu_count + scene.particles.len();
             let buffer = match &self.source {
-                Some(source) if source.capacity >= required => NativeParticleSourceBuffer {
-                    device: source.device.clone(),
-                    buffer: source.buffer,
-                    capacity: source.capacity,
-                },
+                Some(source) if source.capacity >= required => source.clone(),
                 source => {
                     let capacity = required
                         .max(source.as_ref().map_or(0, |source| source.capacity * 2))
                         .max(256);
-                    NativeParticleSourceBuffer::new(&self.device, capacity)?
+                    Arc::new(NativeParticleSourceBuffer::new(&self.device, capacity)?)
                 }
             };
             update.render = Some(NativeParticleSimulationRender {
@@ -247,14 +237,15 @@ impl NativeParticleSimulation {
             }
             let group = 256usize.min(1usize.max(batch.plan.workgroup_size as usize));
             let capacity = batch.plan.particle_capacity as usize;
-            let entry = match self.entries.remove(&key) {
+            // Share the buffers with the proposed update until submission commits it.
+            let entry = match self.entries.get(&key) {
                 Some(previous)
                     if previous.state.capacity >= capacity && previous.workgroup_size == group =>
                 {
-                    previous
+                    previous.clone()
                 }
                 _ => NativeParticleSimulationEntry {
-                    state: NativeParticleSimulationState::new(&self.device, capacity)?,
+                    state: Arc::new(NativeParticleSimulationState::new(&self.device, capacity)?),
                     workgroup_size: group,
                     initialized: false,
                     sort: None,
@@ -293,12 +284,11 @@ impl NativeParticleSimulation {
                     .sort
                     .as_ref()
                     .is_none_or(|sort| sort.capacity < batch.render_particle_count() as usize)
-                    && let Some(sort) = entry.sort.replace(NativeParticleSortBuffer::new(
+                {
+                    entry.sort = Some(Arc::new(NativeParticleSortBuffer::new(
                         &self.device,
                         batch.render_particle_count() as usize,
-                    )?)
-                {
-                    sort.destroy();
+                    )?));
                 }
                 let Some(sort) = &entry.sort else {
                     return Err(RhiError::OutOfMemory);
@@ -357,38 +347,13 @@ impl NativeParticleSimulation {
     }
 
     pub fn commit(&mut self, update: NativeParticleSimulationUpdate) {
-        // Retire residency the previous frame owned but the update no longer
-        // carries (Swift released these through class reference counting).
-        for (key, entry) in std::mem::take(&mut self.entries) {
-            if !update.entries.contains_key(&key) {
-                entry.state.destroy();
-                if let Some(sort) = &entry.sort {
-                    sort.destroy();
-                }
-            }
-        }
-        if let Some(previous) = self.source.take() {
-            let still_needed = update
-                .render
-                .as_ref()
-                .and_then(|render| render.source.as_ref())
-                .is_some_and(|source| source.buffer == previous.buffer);
-            if !still_needed {
-                previous.destroy();
-            }
-        }
         self.entries = update.entries;
-        self.source = update
-            .render
-            .as_ref()
-            .and_then(|render| render.source.clone());
+        self.source = update.render.and_then(|render| render.source);
         self.report = update.report;
         self.pending.extend(update.readbacks);
         if self.pending.len() > 64 {
             let excess = self.pending.len() - 64;
-            for readback in self.pending.drain(..excess) {
-                readback.destroy();
-            }
+            self.pending.drain(..excess);
         }
     }
 
@@ -407,10 +372,15 @@ impl NativeParticleSimulation {
         for _ in 0..max_snapshots.min(self.pending.len()) {
             // A failed read remains queued, so retrying does not lose events.
             result.push(self.pending[0].read()?);
-            let readback = self.pending.remove(0);
-            readback.destroy();
+            self.pending.remove(0);
         }
         Ok(result)
+    }
+}
+
+impl Drop for NativeParticleSimulation {
+    fn drop(&mut self) {
+        self.destroy();
     }
 }
 
