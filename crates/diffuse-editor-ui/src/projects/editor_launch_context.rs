@@ -8,6 +8,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::ai::command_palette_overlay::EditorRecentCommands;
+use crate::ai::surface::{EditorAssistantSurface, EditorStudioView};
 use crate::commands::catalog::{EditorCommandCatalog, EditorCommandContext, EditorCommandItem};
 use crate::commands::dispatcher::EditorCommandDispatcher;
 use crate::localization::localized;
@@ -75,9 +77,12 @@ pub struct EditorLaunchBundle {
     pub controller: Rc<RefCell<WorkspaceController>>,
     pub registry: RefCell<WorkspacePanelRegistry>,
     pub(crate) registry_revision: State<u64>,
+    pub(crate) layout_revision: State<u64>,
     contribution_generation: Cell<u64>,
     contributed_panels: RefCell<BTreeMap<WorkspacePanelID, ContributedPanel>>,
     pub sidebar: Rc<EditorSidebar>,
+    pub(crate) studio: Rc<EditorAssistantSurface>,
+    pub(crate) recent_commands: EditorRecentCommands,
     terminal: Rc<EditorTerminal>,
     window_preferences: Cell<Option<SubscriptionToken>>,
     content_subscription: WorkspaceSubscriptionToken,
@@ -474,6 +479,7 @@ impl EditorLaunchContext {
         let mut contributed_panels = BTreeMap::new();
         sync_contributed_panels(&app, &mut registry, &mut contributed_panels);
         let contribution_generation = app.workbench().catalog_generation();
+        let studio = EditorAssistantSurface::for_project(&app);
         let document = self
             .workspace_layout
             .restore(&registry, app.store.content());
@@ -485,9 +491,12 @@ impl EditorLaunchContext {
             controller,
             registry: RefCell::new(registry),
             registry_revision: State::new(0),
+            layout_revision: State::new(0),
             contribution_generation: Cell::new(contribution_generation),
             contributed_panels: RefCell::new(contributed_panels),
             sidebar,
+            studio,
+            recent_commands: EditorRecentCommands::default(),
             terminal,
             window_preferences: Cell::new(None),
             content_subscription,
@@ -497,7 +506,9 @@ impl EditorLaunchContext {
         let mut saved = previous_document;
         let context = Rc::downgrade(self);
         let weak_bundle = Rc::downgrade(&bundle);
+        let layout_revision = bundle.layout_revision.clone();
         let layout_subscription = bundle.controller.borrow_mut().subscribe(move |controller| {
+            layout_revision.set(controller.version());
             let document = controller.document();
             if *document != saved {
                 saved = document.clone();
@@ -514,6 +525,31 @@ impl EditorLaunchContext {
             let bundle = Rc::downgrade(&bundle);
             move |id| {
                 if let Some(bundle) = bundle.upgrade() {
+                    if let Some(panel) = bundle.app.workbench_catalog().panel(id) {
+                        if let Some(view) = EditorStudioView::for_panel(panel) {
+                            bundle.studio.show(view);
+                            return;
+                        }
+                        if let Some(surface) = &panel.in_surface {
+                            let target = EditorStudioView::new(surface);
+                            bundle.studio.show(target.clone());
+                            if bundle.studio.view() == target {
+                                let regions = bundle.studio.regions();
+                                match panel.slot.as_str() {
+                                    "leading" if !regions.leading => {
+                                        bundle.studio.toggle_region(true)
+                                    }
+                                    "trailing" if !regions.trailing => {
+                                        bundle.studio.toggle_region(false)
+                                    }
+                                    _ => {}
+                                }
+                                bundle.studio.select_region_panel(&panel.id, &panel.slot);
+                            }
+                            return;
+                        }
+                    }
+                    bundle.studio.show(EditorStudioView::make());
                     let mut controller = bundle.controller.borrow_mut();
                     let content = match id {
                         "inspector" | "animation" => Some(EditorContent::Scene),

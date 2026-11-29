@@ -219,6 +219,9 @@ impl StepPlugin {
     }
 
     fn call(&self, request: &Value, stdout: &str) -> Result<Value, StepError> {
+        if self.bundled_cargo {
+            return Ok(crate::tasks::cargo::step(request, stdout));
+        }
         let encoded = serde_json::to_string(request)
             .map_err(|error| StepError::ProtocolViolation(error.to_string()))?;
         let response = self.invoke(&encoded, stdout)?;

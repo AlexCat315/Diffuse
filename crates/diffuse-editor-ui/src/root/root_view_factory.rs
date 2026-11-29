@@ -228,7 +228,7 @@ use crate::panels::documents::editor::DocumentEditorPanel;
 use crate::panels::documents::files::DocumentFilesPanel;
 use crate::panels::hierarchy::hierarchy_panel::HierarchyPanel;
 use crate::panels::inspector::inspector_panel::InspectorPanel;
-use crate::panels::plugins::host::DockedPluginView;
+use crate::panels::plugins::host::PluginPanelView;
 use crate::panels::source_control::panel::SourceControlPanel;
 use crate::panels::tasks::runner::TasksPanel;
 use crate::panels::terminal::shell::{EditorTerminal, EditorTerminalPanel};
@@ -419,7 +419,7 @@ pub fn sync_contributed_panels(
                     panel.icon_asset_key = icon_key;
                 })
                 .content({
-                    let view = AnyView::new(DockedPluginView {
+                    let view = AnyView::new(PluginPanelView {
                         app: app.clone(),
                         id: panel.id.clone(),
                     });

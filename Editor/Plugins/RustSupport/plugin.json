@@ -1,0 +1,93 @@
+{
+  "id": "studio.toolchain-rust",
+  "version": 1,
+  "name": "Rust Support",
+  "description": "Rust language service and Cargo project tasks.",
+  "access": "read",
+  "imports": [
+    "cove:process/host"
+  ],
+  "composable_host_capabilities": [],
+  "host": {
+    "processes": [
+      {
+        "id": "language-server",
+        "command": "rust-analyzer",
+        "argumentPrefix": [],
+        "allowsAdditionalArguments": true,
+        "environmentKeys": [
+          "PATH",
+          "HOME",
+          "TMPDIR",
+          "TEMP",
+          "TMP",
+          "SystemRoot",
+          "USERPROFILE",
+          "CARGO_HOME",
+          "RUSTUP_HOME",
+          "RUSTUP_TOOLCHAIN",
+          "CARGO",
+          "RUSTC",
+          "SDKROOT",
+          "COVE_LOG_RUN_ID"
+        ],
+        "entryPoints": [
+          "language-server"
+        ],
+        "lifetimeMilliseconds": null
+      },
+      {
+        "id": "cargo",
+        "command": "cargo",
+        "argumentPrefix": [],
+        "allowsAdditionalArguments": true,
+        "environmentKeys": [
+          "PATH",
+          "HOME",
+          "TMPDIR",
+          "TEMP",
+          "TMP",
+          "SystemRoot",
+          "USERPROFILE",
+          "CARGO_HOME",
+          "RUSTUP_HOME",
+          "RUSTUP_TOOLCHAIN",
+          "CARGO",
+          "RUSTC",
+          "SDKROOT",
+          "COVE_LOG_RUN_ID"
+        ],
+        "entryPoints": [
+          "tasks"
+        ],
+        "lifetimeMilliseconds": null
+      }
+    ]
+  },
+  "contributes": {
+    "cove.language/v1": [
+      {
+        "id": "rust",
+        "title": "Rust",
+        "extensions": [
+          "rs"
+        ],
+        "server": {
+          "process": "language-server",
+          "watchedFiles": [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml"
+          ]
+        }
+      }
+    ],
+    "cove.tasks/v1": [
+      {
+        "id": "cargo",
+        "title": "Cargo Workspace",
+        "marker": "Cargo.toml"
+      }
+    ]
+  }
+}

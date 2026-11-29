@@ -55,8 +55,9 @@ impl LspConnection {
     }
 
     pub fn close(&self) {
-        self.is_running.store(false, Ordering::SeqCst);
-        self.transport.stop();
+        if self.is_running.swap(false, Ordering::SeqCst) {
+            self.transport.stop();
+        }
     }
 }
 

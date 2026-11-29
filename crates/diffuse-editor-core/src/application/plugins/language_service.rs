@@ -34,7 +34,11 @@ use crate::contributions::languages::LanguageCatalog;
 use crate::scripting::rust_analyzer::language::script_language_models::ScriptLanguageSupportError;
 
 /// Swift's `@Sendable () async throws -> Void`, made synchronous per §5.5.
-pub type ActivationHandler = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+pub type ActivationHandler = Arc<
+    dyn Fn() -> Result<(PluginExecutionBinding, Arc<PluginHostProcessClient>), String>
+        + Send
+        + Sync,
+>;
 
 /// Every error `connect` and the poller can surface. Swift's `throws` was
 /// untyped; the Rust port keeps the individual failure families distinct.
@@ -128,7 +132,8 @@ impl PluginLanguageService {
         }
         let handler = self.lock().request_activation.clone();
         if let Some(handler) = handler {
-            handler()?;
+            let (binding, client) = handler()?;
+            self.bind(Some(binding), Some(client));
         }
         Ok(())
     }
@@ -154,7 +159,9 @@ impl PluginLanguageService {
         let changed = authority_changed || client_changed;
         state.binding = binding;
         state.client = client;
-        state.memory_bytes = None;
+        if changed {
+            state.memory_bytes = None;
+        }
         changed
     }
 
@@ -188,6 +195,12 @@ impl PluginLanguageService {
             .and_then(|languages| {
                 languages
                     .into_iter()
+                    .filter(|language| {
+                        language
+                            .extensions
+                            .iter()
+                            .any(|extension| extension == "rs")
+                    })
                     .filter_map(|language| language.server)
                     .next()
                     .map(|server| server.process)

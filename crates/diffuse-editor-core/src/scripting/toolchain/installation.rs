@@ -4,9 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
-use cove_system::process::{ProcessCommand, ProcessLimits, ProcessSession};
+use cove_system::command::{ProcessBudget, ProcessCommand, ProcessError, ProcessEvent};
+use cove_system::event_buffer::ProcessFailure;
+use cove_system::paths::PathIdentity;
+use cove_system::session::ProcessSession;
 
 use super::preferences::SwiftToolchainPreferences;
 use super::resolution::{SwiftToolchain, SwiftToolchainError, SwiftToolchainResolver};
@@ -40,8 +45,10 @@ pub enum SwiftToolchainInstallProgress {
 
 pub struct SwiftToolchainInstallation {
     directory: PathBuf,
-    is_installing: Mutex<bool>,
 }
+
+static RUSTUP_MUTATION: Mutex<()> = Mutex::new(());
+const RUSTUP_TIMEOUT: Duration = Duration::from_secs(900);
 
 impl Default for SwiftToolchainInstallation {
     fn default() -> Self {
@@ -60,16 +67,36 @@ impl SwiftToolchainInstallation {
     }
 
     pub fn new(directory: PathBuf) -> Self {
-        SwiftToolchainInstallation {
-            directory,
-            is_installing: Mutex::new(false),
-        }
+        SwiftToolchainInstallation { directory }
     }
 
     pub fn install(
         &self,
         version: &str,
         confirmed: bool,
+        on_progress: impl Fn(SwiftToolchainInstallProgress) + Send + Sync,
+    ) -> Result<SwiftToolchain, SwiftToolchainError> {
+        self.finish_installation(version, confirmed, None, true, on_progress)
+    }
+
+    /// Installs the binaries so the editor can activate the toolchain before
+    /// switching its persisted selection.
+    pub fn install_candidate(
+        &self,
+        version: &str,
+        confirmed: bool,
+        cancelled: &AtomicBool,
+        on_progress: impl Fn(SwiftToolchainInstallProgress) + Send + Sync,
+    ) -> Result<SwiftToolchain, SwiftToolchainError> {
+        self.finish_installation(version, confirmed, Some(cancelled), false, on_progress)
+    }
+
+    fn finish_installation(
+        &self,
+        version: &str,
+        confirmed: bool,
+        cancelled: Option<&AtomicBool>,
+        select: bool,
         on_progress: impl Fn(SwiftToolchainInstallProgress) + Send + Sync,
     ) -> Result<SwiftToolchain, SwiftToolchainError> {
         if !confirmed {
@@ -81,48 +108,47 @@ impl SwiftToolchainInstallation {
         {
             return Err(SwiftToolchainError::UnsupportedPlatform);
         }
-        {
-            let mut installing = self
-                .is_installing
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if *installing {
-                return Err(SwiftToolchainError::InstallationInProgress);
-            }
-            *installing = true;
+        let guard = lock_rustup_mutation()?;
+        if select {
             std::fs::create_dir_all(&self.directory).map_err(|error| {
                 SwiftToolchainError::InvalidInstallation(format!(
                     "Could not create the toolchain directory: {error}"
                 ))
             })?;
         }
-        let guard = InstallGuard {
-            is_installing: &self.is_installing,
-        };
-
         let environment: BTreeMap<String, String> = std::env::vars().collect();
-        let result = self.install_rustup(version, &environment, &on_progress);
+        let result = Self::install_rustup(version, &environment, cancelled, &on_progress).and_then(
+            |toolchain| {
+                if select {
+                    let mut preferences = SwiftToolchainPreferences::load(&self.directory);
+                    preferences.selected_path =
+                        Some(toolchain.root_url.to_string_lossy().into_owned());
+                    preferences.save(&self.directory).map_err(|error| {
+                        SwiftToolchainError::InvalidInstallation(format!(
+                            "Could not store the selected toolchain: {error}"
+                        ))
+                    })?;
+                }
+                Ok(toolchain)
+            },
+        );
         drop(guard);
-        match &result {
-            Ok(toolchain) => on_progress(SwiftToolchainInstallProgress::Completed(
-                toolchain.root_url.clone(),
-            )),
-            Err(error) => on_progress(SwiftToolchainInstallProgress::Failed(error.to_string())),
-        }
+        on_progress(match &result {
+            Ok(toolchain) => SwiftToolchainInstallProgress::Completed(toolchain.root_url.clone()),
+            Err(SwiftToolchainError::Cancelled) => SwiftToolchainInstallProgress::Cancelled,
+            Err(error) => SwiftToolchainInstallProgress::Failed(error.to_string()),
+        });
         result
     }
 
     fn install_rustup(
-        &self,
         version: &str,
         environment: &BTreeMap<String, String>,
+        cancelled: Option<&AtomicBool>,
         on_progress: &(impl Fn(SwiftToolchainInstallProgress) + Send + Sync),
     ) -> Result<SwiftToolchain, SwiftToolchainError> {
-        let rustup =
-            diffuse_script::dynamic_script::script_compiler::ScriptCompiler::resolve_executable_url(
-                "rustup", environment,
-            )
-            .map_err(|error| SwiftToolchainError::Unavailable(error.to_string()))?;
+        check_cancelled(cancelled)?;
+        let rustup = locate_rustup(environment)?;
 
         on_progress(SwiftToolchainInstallProgress::Downloading {
             received_bytes: 0,
@@ -132,6 +158,7 @@ impl SwiftToolchainInstallation {
             &rustup,
             &["toolchain", "install", version, "--no-self-update"],
             environment,
+            cancelled,
         )?;
 
         on_progress(SwiftToolchainInstallProgress::Verifying);
@@ -139,6 +166,7 @@ impl SwiftToolchainInstallation {
             &rustup,
             &["which", "--toolchain", version, "rustc"],
             environment,
+            cancelled,
         )?;
         let compiler_path = compiler_path.trim();
         if compiler_path.is_empty() {
@@ -152,82 +180,93 @@ impl SwiftToolchainInstallation {
             &rustup,
             &["component", "add", "rust-analyzer", "--toolchain", version],
             environment,
+            cancelled,
         )?;
 
         let toolchain = SwiftToolchainResolver::inspect(Path::new(compiler_path), environment)?;
-        SwiftToolchainPreferences {
-            selected_path: Some(toolchain.root_url.to_string_lossy().into_owned()),
-            ..SwiftToolchainPreferences::load(&self.directory)
-        }
-        .save(&self.directory)
-        .map_err(|error| {
-            SwiftToolchainError::InvalidInstallation(format!(
-                "Could not store the selected toolchain: {error}"
-            ))
-        })?;
+        check_cancelled(cancelled)?;
         Ok(toolchain)
     }
 
     pub fn remove(&self, version: &str) -> Result<(), SwiftToolchainError> {
+        self.remove_unselected(version, None)
+    }
+
+    /// The current session can use an automatically detected toolchain even
+    /// when preferences omit its path.
+    pub fn remove_unselected(
+        &self,
+        version: &str,
+        active: Option<&SwiftToolchain>,
+    ) -> Result<(), SwiftToolchainError> {
         if !Self::releases()
             .iter()
             .any(|release| release.version == version)
         {
             return Err(SwiftToolchainError::UnsupportedPlatform);
         }
-        {
-            let installing = self
-                .is_installing
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if *installing {
-                return Err(SwiftToolchainError::InstallationInProgress);
-            }
-        }
-        if let Some(selected) = SwiftToolchainPreferences::load(&self.directory).selected_path {
-            let selected = PathBuf::from(selected);
-            if selected.to_string_lossy().contains(&format!(
-                "toolchains{}{}",
-                std::path::MAIN_SEPARATOR,
-                version
-            )) {
-                return Err(SwiftToolchainError::InvalidInstallation(
-                    "Select another toolchain before removing the active toolchain.".to_string(),
-                ));
-            }
-        }
+        let _guard = lock_rustup_mutation()?;
         let environment: BTreeMap<String, String> = std::env::vars().collect();
-        let rustup =
-            diffuse_script::dynamic_script::script_compiler::ScriptCompiler::resolve_executable_url(
-                "rustup", &environment,
+        let rustup = locate_rustup(&environment)?;
+        let compiler = Self::run_rustup(
+            &rustup,
+            &["which", "--toolchain", version, "rustc"],
+            &environment,
+            None,
+        )?;
+        let compiler = Path::new(compiler.trim());
+        if !compiler.is_absolute() || !compiler.is_file() {
+            return Err(SwiftToolchainError::InvalidInstallation(
+                "rustup did not report an installed toolchain.".into(),
+            ));
+        }
+        let compiler = PathIdentity::canonical_url(compiler);
+        let root = compiler.parent().and_then(Path::parent).ok_or_else(|| {
+            SwiftToolchainError::InvalidInstallation(
+                "rustup did not report an installed toolchain.".into(),
             )
-            .map_err(|error| SwiftToolchainError::Unavailable(error.to_string()))?;
-        Self::run_rustup(&rustup, &["toolchain", "uninstall", version], &environment)?;
+        })?;
+        let preferences = SwiftToolchainPreferences::load(&self.directory);
+        let detected = active
+            .is_none()
+            .then(|| SwiftToolchainResolver::resolve(None, &environment, &preferences).ok())
+            .flatten();
+        let active = active.or(detected.as_ref());
+        let selected = preferences.selected_path.as_deref().map(Path::new);
+        let used = selected
+            .into_iter()
+            .chain(active.map(|toolchain| toolchain.root_url.as_path()))
+            .any(|path| PathIdentity::contains(&PathIdentity::canonical_url(path), root, true));
+        if used {
+            return Err(SwiftToolchainError::InvalidInstallation(
+                "Select another toolchain before removing the active toolchain.".into(),
+            ));
+        }
+        Self::run_rustup(
+            &rustup,
+            &["toolchain", "uninstall", version],
+            &environment,
+            None,
+        )?;
         Ok(())
     }
 
     pub fn installed_versions(&self) -> Vec<String> {
         let environment: BTreeMap<String, String> = std::env::vars().collect();
-        let Ok(rustup) =
-            diffuse_script::dynamic_script::script_compiler::ScriptCompiler::resolve_executable_url(
-                "rustup",
-                &environment,
-            )
-        else {
-            return Vec::new();
-        };
-        let Ok(listing) = Self::run_rustup(&rustup, &["toolchain", "list"], &environment) else {
+        let Ok(rustup) = locate_rustup(&environment) else {
             return Vec::new();
         };
         Self::releases()
             .into_iter()
             .map(|release| release.version)
             .filter(|version| {
-                listing.lines().any(|line| {
-                    line.trim()
-                        .strip_prefix(version.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-                })
+                Self::run_rustup(
+                    &rustup,
+                    &["which", "--toolchain", version, "rustc"],
+                    &environment,
+                    None,
+                )
+                .is_ok_and(|path| Path::new(path.trim()).is_file())
             })
             .collect()
     }
@@ -236,53 +275,97 @@ impl SwiftToolchainInstallation {
         rustup: &Path,
         arguments: &[&str],
         environment: &BTreeMap<String, String>,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<String, SwiftToolchainError> {
-        let mut command = ProcessCommand::new(rustup).map_err(|error| {
-            SwiftToolchainError::Unavailable(format!("Could not start rustup: {error}"))
-        })?;
-        command.directory = std::env::temp_dir();
-        command.arguments = arguments.iter().map(|argument| argument.into()).collect();
-        let mut launch_environment: BTreeMap<std::ffi::OsString, std::ffi::OsString> = environment
+        check_cancelled(cancelled)?;
+        let mut command = ProcessCommand::new(rustup.to_owned(), std::env::temp_dir());
+        command.arguments = arguments
             .iter()
-            .map(|(key, value)| (key.into(), value.into()))
+            .map(|argument| (*argument).to_owned())
             .collect();
-        launch_environment.insert("LC_ALL".into(), "C".into());
-        launch_environment.insert("LANG".into(), "C".into());
-        command.environment = launch_environment;
-        let limits = ProcessLimits {
-            timeout: std::time::Duration::from_secs(900),
-            output_bytes: 1_048_576,
-            ..ProcessLimits::default()
+        command.environment = environment.clone();
+        command.environment.insert("LC_ALL".into(), "C".into());
+        command.environment.insert("LANG".into(), "C".into());
+        let budget = ProcessBudget {
+            lifetime_milliseconds: None,
+            ..ProcessBudget::default()
         };
-        let output = ProcessSession::spawn(&command, limits)
-            .and_then(|session| session.collect())
-            .map_err(|error| {
-                SwiftToolchainError::InvalidInstallation(format!(
-                    "Could not run rustup {}: {error}",
-                    arguments.join(" ")
-                ))
-            })?;
-        if output.code != 0 {
-            let mut message = output.stderr;
-            message.extend_from_slice(&output.stdout);
-            return Err(SwiftToolchainError::InvalidInstallation(
-                String::from_utf8_lossy(&message).into_owned(),
-            ));
+        let fail = |detail: String| {
+            SwiftToolchainError::InvalidInstallation(format!(
+                "Could not run rustup {}: {detail}",
+                arguments.join(" ")
+            ))
+        };
+        let max_output = budget.output_bytes;
+        let session =
+            ProcessSession::new(&command, budget).map_err(|error| fail(error.to_string()))?;
+        session.close_input();
+        let deadline = Instant::now() + RUSTUP_TIMEOUT;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        loop {
+            if let Err(error) = check_cancelled(cancelled) {
+                session.cancel();
+                return Err(error);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                session.cancel();
+                return Err(fail("operation timed out".into()));
+            }
+            match session.next_event(Some((now + Duration::from_millis(100)).min(deadline))) {
+                Ok(Some(ProcessEvent::Stdout(data))) => stdout.extend(data),
+                Ok(Some(ProcessEvent::Stderr(data))) => stderr.extend(data),
+                Ok(Some(ProcessEvent::Exited(0))) => {
+                    check_cancelled(cancelled)?;
+                    return Ok(String::from_utf8_lossy(&stdout).into_owned());
+                }
+                Ok(Some(ProcessEvent::Exited(status))) => {
+                    stderr.extend_from_slice(&stdout);
+                    let detail = String::from_utf8_lossy(&stderr);
+                    return Err(fail(if detail.trim().is_empty() {
+                        format!("process exited with status {status}")
+                    } else {
+                        detail.into_owned()
+                    }));
+                }
+                Ok(Some(ProcessEvent::StdoutClosed | ProcessEvent::StderrClosed)) => {}
+                Ok(None) => return Err(fail("process closed without an exit status".into())),
+                Err(error)
+                    if matches!(
+                        error.as_ref(),
+                        ProcessFailure::Process(ProcessError::TimedOut)
+                    ) => {}
+                Err(error) => return Err(fail(error.to_string())),
+            }
+            if stdout.len() + stderr.len() > max_output {
+                session.cancel();
+                return Err(fail("process output exceeded its limit".into()));
+            }
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 
-/// Clears the in-progress flag however `install` exits.
-struct InstallGuard<'a> {
-    is_installing: &'a Mutex<bool>,
+fn locate_rustup(environment: &BTreeMap<String, String>) -> Result<PathBuf, SwiftToolchainError> {
+    diffuse_script::dynamic_script::script_compiler::ScriptCompiler::resolve_executable_url(
+        "rustup",
+        environment,
+    )
+    .map_err(|error| SwiftToolchainError::Unavailable(error.to_string()))
 }
 
-impl Drop for InstallGuard<'_> {
-    fn drop(&mut self) {
-        *self
-            .is_installing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+fn lock_rustup_mutation() -> Result<MutexGuard<'static, ()>, SwiftToolchainError> {
+    match RUSTUP_MUTATION.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(SwiftToolchainError::InstallationInProgress),
+    }
+}
+
+fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), SwiftToolchainError> {
+    if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
+        Err(SwiftToolchainError::Cancelled)
+    } else {
+        Ok(())
     }
 }

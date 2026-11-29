@@ -7,7 +7,11 @@
 //! the port installs through `rustup`, which verifies its own release artifacts,
 //! so there is no package to inspect here.
 
-use crate::scripting::toolchain::installation::SwiftToolchainInstallation;
+use std::sync::atomic::AtomicBool;
+
+use crate::scripting::toolchain::installation::{
+    SwiftToolchainInstallProgress, SwiftToolchainInstallation,
+};
 use crate::scripting::toolchain::preferences::SwiftToolchainPreferences;
 use crate::scripting::toolchain::resolution::SwiftToolchainError;
 
@@ -30,6 +34,33 @@ fn confirmation_boundary() {
         .expect_err("unconfirmed install must fail");
     assert!(matches!(error, SwiftToolchainError::ConfirmationRequired));
     assert!(!root.exists());
+}
+
+#[test]
+fn cancelled_candidate_keeps_the_current_selection() {
+    let root = temporary_directory();
+    let installation = SwiftToolchainInstallation::new(root.clone());
+    let preferences = SwiftToolchainPreferences {
+        selected_path: Some("/host/existing-toolchain".into()),
+        release_version: "beta".into(),
+    };
+    preferences.save(&root).unwrap();
+    let original = std::fs::read(root.join("preferences.json")).unwrap();
+    let (publish, progress) = std::sync::mpsc::channel();
+    let result =
+        installation.install_candidate("stable", true, &AtomicBool::new(true), move |event| {
+            publish.send(event).unwrap();
+        });
+    assert_eq!(result, Err(SwiftToolchainError::Cancelled));
+    assert_eq!(
+        progress.try_iter().collect::<Vec<_>>(),
+        [SwiftToolchainInstallProgress::Cancelled]
+    );
+    assert_eq!(
+        std::fs::read(root.join("preferences.json")).unwrap(),
+        original
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

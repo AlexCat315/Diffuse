@@ -282,6 +282,26 @@ impl EditorApplication {
                 .ok_or(PluginManagerError::RuntimeUnavailable)?;
             Ok((binding, client))
         }));
+        let scripts = self.workstation.scripts.manager().clone();
+        runtime.set_toolchain_provider(Arc::new({
+            let scripts = Arc::downgrade(&scripts);
+            move || scripts.upgrade()?.swift_toolchain()
+        }));
+        let activate_service = Arc::downgrade(&runtime);
+        scripts
+            .language_plugin
+            .set_request_activation(Some(Arc::new(move || {
+                let runtime = activate_service
+                    .upgrade()
+                    .ok_or_else(|| PluginManagerError::Stopped.to_string())?;
+                let available = runtime
+                    .script_language()
+                    .ok_or_else(|| "Rust Support is disabled or unavailable.".to_owned())?;
+                let event = format!("onLanguage:{}", available.language.id);
+                runtime
+                    .resolve(&available.plugin_id, &event)
+                    .map_err(|error| error.to_string())
+            })));
         self.plugin_session
             .manager
             .configure_runtime(PluginRuntimeDriver::new(
@@ -389,10 +409,8 @@ impl EditorApplication {
         let language_service = &self.workstation.scripts.manager().language_plugin;
         let language_binding = self
             .language_catalog()
-            .languages
-            .iter()
-            .find(|language| language.server.is_some())
-            .and_then(|language| manager.active_bindings().remove(&language.plugin_id));
+            .script_server()
+            .and_then(|language| manager.active_binding(&language.plugin_id));
         let was_bound = language_service.is_bound();
         let client = language_binding
             .as_ref()

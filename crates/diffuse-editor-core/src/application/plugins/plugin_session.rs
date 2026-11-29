@@ -91,6 +91,7 @@ pub struct PluginSession {
     pub components: Arc<PluginComponentStore>,
     pub(super) watched_changes: Arc<Mutex<BTreeSet<String>>>,
     pub(super) runtime_projection_pending: Arc<AtomicBool>,
+    pub(super) rust_toolchain_job: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     state: Mutex<PluginSessionState>,
     shutdown: Arc<AtomicBool>,
 }
@@ -134,6 +135,7 @@ impl PluginSession {
             components: Arc::new(PluginComponentStore::new()),
             watched_changes: Arc::default(),
             runtime_projection_pending: Arc::default(),
+            rust_toolchain_job: Arc::default(),
             state: Mutex::new(PluginSessionState::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
         })
@@ -156,6 +158,14 @@ impl PluginSession {
 
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::Release);
+        if let Some(job) = self
+            .rust_toolchain_job
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            job.store(true, Ordering::Release);
+        }
         self.editor.stop();
         let mut state = self.state();
         if let Some(startup) = state.bundled_startup.take() {

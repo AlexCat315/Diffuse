@@ -121,10 +121,17 @@ impl LanguageCatalog {
     }
 
     pub(crate) fn served() -> Option<&'static ContributedLanguage> {
-        Self::bundled()
-            .languages
+        Self::bundled().script_server()
+    }
+
+    pub(crate) fn script_server(&self) -> Option<&ContributedLanguage> {
+        self.languages
             .iter()
-            .find(|language| language.server.is_some())
+            .find(|language| language.server.is_some() && language.matches("script.rs"))
+    }
+
+    pub fn has_script_language_service(&self) -> bool {
+        self.script_server().is_some()
     }
 
     /// Swift's `packages: [ValidatedPluginPackage] = []` default.

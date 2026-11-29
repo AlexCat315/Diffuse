@@ -53,7 +53,7 @@ pub struct DocumentEditorPanel {
     workbench: Rc<EditorWorkbenchLink>,
 }
 
-pub(super) struct ObservedEditorDocuments {
+pub(crate) struct ObservedEditorDocuments {
     documents: Arc<EditorDocumentWorkspace>,
     pub snapshot: State<EditorDocumentSnapshot>,
     token: u64,

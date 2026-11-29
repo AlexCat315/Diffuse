@@ -9,7 +9,8 @@ use std::rc::{Rc, Weak};
 
 use cove_ui_compose::primitives::text::TextBuffer;
 use cove_ui_compose::scene_core::{ObservableObject, ObservablePublisher};
-use diffuse_editor_core::contributions::workbench::contributed::WorkbenchView;
+use diffuse_editor_core::application::editor_application::EditorApplication;
+use diffuse_editor_core::contributions::workbench::contributed::{ContributedPanel, WorkbenchView};
 use diffuse_editor_core::state::workspace::content::EditorContent;
 
 use crate::ai::assistant_hosting::AssistantHosting;
@@ -27,6 +28,13 @@ pub struct EditorStudioView {
 impl EditorStudioView {
     pub fn new(id: impl Into<String>) -> Self {
         EditorStudioView { id: id.into() }
+    }
+
+    pub fn for_panel(panel: &ContributedPanel) -> Option<Self> {
+        panel
+            .surface
+            .as_ref()
+            .map(|surface| Self::new(format!("{}.{surface}", panel.plugin_id)))
     }
 
     pub fn make() -> Self {
@@ -106,7 +114,7 @@ pub struct EditorAssistantSurface {
     /// package stopped contributing is gone; nothing here knows which plugin
     /// that was.
     available_views: Rc<dyn Fn() -> Vec<EditorStudioView>>,
-    host: Weak<dyn AssistantHosting>,
+    host: Option<Weak<dyn AssistantHosting>>,
     publisher: ObservablePublisher,
 }
 
@@ -114,16 +122,39 @@ impl EditorAssistantSurface {
     fn new(host: &Rc<dyn AssistantHosting>) -> Self {
         let weak = Rc::downgrade(host);
         let views = weak.clone();
-        EditorAssistantSurface {
+        Self::with_views(Some(weak), move || {
+            views.upgrade().map_or_else(
+                || vec![EditorStudioView::make()],
+                |host| host.studio_views(),
+            )
+        })
+    }
+
+    pub(crate) fn for_project(app: &Rc<EditorApplication>) -> Rc<Self> {
+        let app = Rc::downgrade(app);
+        Rc::new(Self::with_views(None, move || {
+            let mut views = vec![EditorStudioView::make()];
+            if let Some(app) = app.upgrade() {
+                views.extend(
+                    app.workbench_catalog()
+                        .panels
+                        .iter()
+                        .filter_map(EditorStudioView::for_panel),
+                );
+            }
+            views
+        }))
+    }
+
+    fn with_views(
+        host: Option<Weak<dyn AssistantHosting>>,
+        available_views: impl Fn() -> Vec<EditorStudioView> + 'static,
+    ) -> Self {
+        Self {
             state: RefCell::new(EditorAssistantSurfaceState::default()),
             draft: RefCell::new(TextBuffer::default()),
-            available_views: Rc::new(move || {
-                views
-                    .upgrade()
-                    .map(|host| host.studio_views())
-                    .unwrap_or_else(|| vec![EditorStudioView::make()])
-            }),
-            host: weak,
+            available_views: Rc::new(available_views),
+            host,
             publisher: ObservablePublisher::default(),
         }
     }
@@ -155,7 +186,7 @@ impl EditorAssistantSurface {
     }
 
     pub fn host(&self) -> Option<Rc<dyn AssistantHosting>> {
-        self.host.upgrade()
+        self.host.as_ref().and_then(Weak::upgrade)
     }
 
     /// The view actually in front. A request for a view that no longer exists —
@@ -184,7 +215,7 @@ impl EditorAssistantSurface {
         // that only takes effect if the package comes back; refuse it so the
         // window cannot reopen on a view that does not exist.
         let available = (self.available_views)();
-        let target = if view == EditorStudioView::agent() {
+        let target = if view == EditorStudioView::agent() && !available.contains(&view) {
             available
                 .iter()
                 .find(|candidate| **candidate != EditorStudioView::make())
@@ -299,6 +330,16 @@ impl EditorAssistantSurface {
     }
 
     pub fn unregister_observer(&self, token: u64) {
+        self.publisher.unregister_observer(token);
+    }
+}
+
+impl ObservableObject for EditorAssistantSurface {
+    fn register_observer(&self, handler: Rc<dyn Fn()>) -> u64 {
+        self.publisher.register_observer(handler)
+    }
+
+    fn unregister_observer(&self, token: u64) {
         self.publisher.unregister_observer(token);
     }
 }

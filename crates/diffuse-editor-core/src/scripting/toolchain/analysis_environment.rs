@@ -9,7 +9,7 @@
 //! module/include path must exist, and a probe crate must typecheck against the
 //! engine's script API.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cove_system::process::{ProcessCommand, ProcessLimits, ProcessSession};
 
@@ -22,21 +22,16 @@ impl SwiftToolchain {
         clang_module_map_paths: &[String],
         clang_include_paths: &[String],
     ) -> Result<(), SwiftToolchainError> {
-        let sysroot = PathBuf::from(Self::probe_stdout(
+        let target_lib = Self::probe_stdout(
             &self.compiler_url,
-            &["--print", "sysroot"],
-            &self.environment,
-        )?);
-        let target = Self::probe_stdout(
-            &self.compiler_url,
-            &["--print", "target-triple"],
+            &["--print", "target-libdir"],
             &self.environment,
         )?;
-        let target_lib = sysroot.join("lib").join("rustlib").join(target.trim());
+        let target_lib = Path::new(target_lib.trim());
         if !target_lib.is_dir() {
             return Err(SwiftToolchainError::Unavailable(format!(
-                "The Rust toolchain is missing its standard library for {}. Install it with rustup (component rust-std).",
-                target.trim()
+                "The Rust standard library directory is missing: {}. Install the rust-std component with rustup.",
+                target_lib.display()
             )));
         }
         for path in engine_module_paths {

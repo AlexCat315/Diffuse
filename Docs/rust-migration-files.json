@@ -528,7 +528,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/application/plugins/commands.rs"
       ],
-      "status": "compiled"
+      "status": "tested",
+      "notes": "真实 Rust 插件宿主执行贡献命令并打开临时项目的文件；效果返回后刷新视图"
     },
     {
       "source": "Editor/Sources/EditorCore/Application/Plugins/Contributions.swift",
@@ -606,7 +607,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/application/plugins/language_service.rs"
       ],
-      "status": "compiled"
+      "status": "tested",
+      "notes": "Batch 404 activates the Rust script plugin on demand and binds the selected toolchain. The actual Bun host launched upstream rust-analyzer and retrieved a Cargo workspace symbol."
     },
     {
       "source": "Editor/Sources/EditorCore/Application/Plugins/Monitor.swift",
@@ -707,7 +709,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/application/plugins/toolchain.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Batch 406 moves installation and activation to a worker, remounts the active Rust analyzer, and restores the exact previous preferences bytes on failure."
     },
     {
       "source": "Editor/Sources/EditorCore/Application/Plugins/UIQueue.swift",
@@ -895,7 +898,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/contributions/languages.rs"
       ],
-      "status": "written"
+      "status": "tested",
+      "notes": "Batch 404 selects a service for Rust scripts by extension while retaining the Swift document contribution. Package tests cover both contributions together."
     },
     {
       "source": "Editor/Sources/EditorCore/Contributions/RuntimeAccess.swift",
@@ -2398,7 +2402,8 @@
         "crates/diffuse-editor-core/src/scripting/toolchain/analysis_environment.rs"
       ],
       "d1": "rewrite",
-      "status": "written"
+      "status": "tested",
+      "notes": "Batch 404 verifies the compiler's own --print target-libdir and completes the real rustc preflight before starting rust-analyzer."
     },
     {
       "source": "Editor/Sources/EditorCore/Scripting/Toolchain/AnalysisSession.swift",
@@ -2434,7 +2439,8 @@
         "crates/diffuse-editor-core/src/scripting/toolchain/installation.rs"
       ],
       "d1": "rewrite",
-      "status": "written"
+      "status": "tested",
+      "notes": "Batch 405 uses rustup for native installs, cancellable process polling, candidate selection and active-toolchain protection. A simulated rustup process verifies live cancellation and serial mutation."
     },
     {
       "source": "Editor/Sources/EditorCore/Scripting/Toolchain/Preferences.swift",
@@ -3605,7 +3611,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/panels/plugins/plugin_surface.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "使用真实插件在 macOS 验证主视图和左侧分区，在共享布局状态中保存各分区选择"
     },
     {
       "source": "Editor/Sources/EditorUI/Panels/Plugins/Renderer.swift",
@@ -4550,7 +4557,8 @@
         "crates/diffuse-editor-ui/src/shell/language_server.rs"
       ],
       "d1": "adjust",
-      "status": "pending"
+      "status": "tested",
+      "notes": "Batches 403 and 406 mount the Rust language status, overview, logs and toolchain management in the workbench. Native macOS verifies tab navigation and asynchronous invalid-path feedback."
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/LanguageServices/LogView.swift",
@@ -4561,7 +4569,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/shell/language_services/log_view.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Batch 403 renders bounded logs with their executable path and UTC timestamps; verified opening the logs page in the macOS workbench."
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/LanguageServices/Toolchains.swift",
@@ -4573,7 +4582,8 @@
         "crates/diffuse-editor-ui/src/shell/language_services/toolchains.rs"
       ],
       "d1": "rewrite",
-      "status": "pending"
+      "status": "tested",
+      "notes": "Batch 406 mounts installed toolchains, explicit and automatic selection, confirmation, cancellation and status. Verified from the native language server popover."
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/Menu/Native.swift",
@@ -4628,7 +4638,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/shell/status_bar.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "Batch 403 mounts the status bar in the workbench and wires problems, VCS, documents, tasks, terminal and activity; native macOS smoke verifies branch changes, Problems and document metadata."
     },
     {
       "source": "Editor/Sources/EditorUI/Shell/TitleBar.swift",
@@ -4662,7 +4673,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/toolbar/contributed.rs"
       ],
-      "status": "written"
+      "status": "compiled",
+      "notes": "工具栏根据当前贡献目录显示命令并连接编辑器分发；无资源包时以通用图标呈现"
     },
     {
       "source": "Editor/Sources/EditorUI/Toolbar/EditorPlaybackToolbar.swift",
@@ -4718,7 +4730,8 @@
         "crates/diffuse-editor-ui/src/ai/command_palette_overlay.rs"
       ],
       "d1": "adjust",
-      "status": "pending"
+      "status": "pending",
+      "notes": "Batch 402 wires scoped command, file, resource, entity and language-service symbol search; native macOS smoke covers keyboard command execution and document opening. Free-text agent submission still needs the EditorCore intent session."
     },
     {
       "source": "Editor/Sources/EditorUI/ai/EditorCommandSearch.swift",
@@ -4762,7 +4775,8 @@
       "rust": [
         "crates/diffuse-editor-ui/src/ai/view_switch.rs"
       ],
-      "status": "pending"
+      "status": "tested",
+      "notes": "标题栏在工作台和贡献视图间切换；macOS 实际打开插件工作区，回归测试验证精确选择 AI 视图"
     },
     {
       "source": "Editor/Sources/GameRuntime/GameApplication.swift",
@@ -5908,7 +5922,8 @@
         "crates/diffuse-editor-core/src/tests/editor_core/scripting/bundled_rust_support_tests.rs"
       ],
       "d1": "rewrite",
-      "status": "pending"
+      "status": "pending",
+      "notes": "Batch 404 covers Rust packaging, private host process authorization, Swift and Rust contribution coexistence, and a real analyzer startup through Bun. Toolchain management and task cases remain."
     },
     {
       "source": "Editor/Tests/EditorCoreTests/Scripting/DynamicScriptManagerTests.swift",
@@ -6098,7 +6113,8 @@
         "crates/diffuse-editor-core/src/tests/editor_core/scripting/toolchain_installation_tests.rs"
       ],
       "d1": "rewrite",
-      "status": "tested"
+      "status": "tested",
+      "notes": "Rustup replaces Apple installer signature and URL tests per D1. Tests cover confirmation, Codable round trip, and no selection changes when cancelled."
     },
     {
       "source": "Editor/Tests/EditorCoreTests/Scripting/SwiftToolchainResolutionTests.swift",
@@ -8334,7 +8350,8 @@
         "crates/diffuse-lsp/src/lsp/client.rs"
       ],
       "d1": "adjust",
-      "status": "tested"
+      "status": "tested",
+      "notes": "Batch 404 fixes read-side initialization deadlock, checks reader generations, and retains callbacks safely during shutdown. A regression test starts the reader before it sends initialize."
     },
     {
       "source": "Engine/Sources/LanguageServerRuntime/LSP/Connection.swift",
@@ -8346,7 +8363,8 @@
         "crates/diffuse-lsp/src/lsp/connection.rs"
       ],
       "d1": "adjust",
-      "status": "tested"
+      "status": "tested",
+      "notes": "Batch 404 verifies single-stop semantics while a reader is waiting."
     },
     {
       "source": "Engine/Sources/LanguageServerRuntime/LSP/Error.swift",
@@ -8370,7 +8388,8 @@
         "crates/diffuse-lsp/src/lsp/transport.rs"
       ],
       "d1": "adjust",
-      "status": "tested"
+      "status": "tested",
+      "notes": "Batch 404 moves the event stream into the reader thread so stdin and stop remain usable while it waits."
     },
     {
       "source": "Engine/Sources/NativeRHIPassProbe/main.swift",

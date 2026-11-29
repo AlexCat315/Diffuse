@@ -12,24 +12,29 @@ use cove_system::session::ProcessSession;
 
 /// Stdin writer handed to the transport.
 pub type Writer = Box<dyn Fn(&[u8]) -> Result<(), ProcessFailure> + Send + Sync>;
+pub(crate) type TransportEvents = Box<dyn Iterator<Item = Result<ProcessEvent, Failure>> + Send>;
 
 /// The transport a language-server client drives.
 ///
 /// `events` yields process events until the stream ends; `write` sends stdin
 /// bytes and `stop` terminates the process exactly once.
 pub struct LanguageServerTransport {
-    events: Box<dyn Iterator<Item = Result<ProcessEvent, Failure>> + Send>,
+    events: Option<TransportEvents>,
     write: Writer,
     stop: Box<dyn Fn() + Send + Sync>,
 }
 
 impl LanguageServerTransport {
     pub fn new(
-        events: Box<dyn Iterator<Item = Result<ProcessEvent, Failure>> + Send>,
+        events: TransportEvents,
         write: impl Fn(&[u8]) -> Result<(), ProcessFailure> + Send + Sync + 'static,
         stop: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        LanguageServerTransport { events, write: Box::new(write), stop: Box::new(stop) }
+        LanguageServerTransport {
+            events: Some(events),
+            write: Box::new(write),
+            stop: Box::new(stop),
+        }
     }
 
     /// Builds a transport over a live Cove process session.
@@ -38,7 +43,7 @@ impl LanguageServerTransport {
         let write_session = session.clone();
         let stop_session = session.clone();
         LanguageServerTransport {
-            events,
+            events: Some(events),
             write: Box::new(move |data| write_session.write(data)),
             stop: Box::new(move || stop_session.cancel()),
         }
@@ -46,7 +51,11 @@ impl LanguageServerTransport {
 
     /// Reads the next event; `None` once the stream has closed.
     pub fn next_event(&mut self) -> Option<Result<ProcessEvent, Failure>> {
-        self.events.next()
+        self.events.as_mut()?.next()
+    }
+
+    pub(crate) fn take_events(&mut self) -> Option<TransportEvents> {
+        self.events.take()
     }
 
     pub fn write(&self, data: &[u8]) -> Result<(), ProcessFailure> {

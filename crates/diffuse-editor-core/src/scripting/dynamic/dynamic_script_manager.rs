@@ -506,17 +506,42 @@ impl DynamicScriptManager {
         preferences_directory: &Path,
         activation: &ScriptToolchainActivation,
     ) -> Result<(), DynamicScriptManagerError> {
-        let previous_preferences = SwiftToolchainPreferences::load(preferences_directory);
-        let mut preferences = previous_preferences.clone();
+        self.configure_rust_toolchain(path, preferences_directory, None, activation)
+    }
+
+    pub(crate) fn configure_rust_toolchain(
+        &self,
+        path: Option<&str>,
+        preferences_directory: &Path,
+        release_version: Option<&str>,
+        activation: &ScriptToolchainActivation,
+    ) -> Result<(), DynamicScriptManagerError> {
+        let preferences_path = preferences_directory.join("preferences.json");
+        let previous_preferences = match std::fs::read(&preferences_path) {
+            Ok(data) => Some(data),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let mut preferences: SwiftToolchainPreferences = previous_preferences
+            .as_deref()
+            .and_then(|data| serde_json::from_slice(data).ok())
+            .unwrap_or_default();
         preferences.selected_path = path.map(|value| value.trim().to_string());
         if preferences.selected_path.as_deref() == Some("") {
             preferences.selected_path = None;
+        }
+        if let Some(version) = release_version {
+            preferences.release_version = version.to_owned();
         }
         let configuration = &self.analysis_configuration;
         let environment: BTreeMap<String, String> = std::env::vars().collect();
         // Swift ran the probe in `Task.detached`; the blocking port runs it
         // inline because the caller already owns a worker thread.
-        let toolchain = SwiftToolchainResolver::resolve(None, &environment, &preferences)?;
+        let toolchain = SwiftToolchainResolver::resolve(
+            preferences.selected_path.as_deref(),
+            &environment,
+            &preferences,
+        )?;
         configuration.validate(&toolchain)?;
         let previous_state = self.toolchain_session.state();
         let compiler =
@@ -548,7 +573,11 @@ impl DynamicScriptManager {
                     language_support.stop();
                 }
                 self.toolchain_session.replace(previous_state);
-                if let Err(error) = previous_preferences.save(preferences_directory) {
+                let restored = match previous_preferences {
+                    Some(data) => AtomicFile::write(&data, &preferences_path, Access::Inherit),
+                    None => std::fs::remove_file(&preferences_path),
+                };
+                if let Err(error) = restored {
                     recovery_failures.push(error.to_string());
                 }
                 if let Err(error) = (activation.recover)() {

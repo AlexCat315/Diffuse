@@ -141,6 +141,15 @@ impl EditorWorkstation {
             .map(|document| document.file.identifier.clone())
     }
 
+    /// Captures an owned workspace-symbol query for the editor's worker thread.
+    pub fn workspace_symbol_query(
+        &self,
+    ) -> impl Fn(&str) -> Vec<crate::scripting::rust_analyzer::language::assistance::ScriptWorkspaceSymbol>
+           + Send + Sync + use<> {
+        let manager = self.scripts.manager().clone();
+        move |query| manager.workspace_symbols(query).unwrap_or_default()
+    }
+
     /// The project-relative directory that owns gameplay scripts.
     pub fn scripts_document_directory(&self) -> Option<String> {
         self.document_path_for(&self.scripts.manager().scripts_directory_url())

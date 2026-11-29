@@ -79,7 +79,11 @@ impl EditorCommandDispatcher {
         }
         matches!(
             command,
-            OpenFolder
+            ShowCommandPalette(_)
+                | ShowView(_)
+                | ToggleView
+                | FocusAssistant
+                | OpenFolder
                 | ActivateProject(_)
                 | CloseProject
                 | NewScene
@@ -122,6 +126,23 @@ impl EditorCommandDispatcher {
         bundle: &EditorLaunchBundle,
         context: &std::rc::Rc<EditorLaunchContext>,
     ) {
+        Self::dispatch(command, bundle, context, false);
+    }
+
+    pub(crate) fn from_palette(
+        command: EditorCommand,
+        bundle: &EditorLaunchBundle,
+        context: &std::rc::Rc<EditorLaunchContext>,
+    ) {
+        Self::dispatch(command, bundle, context, true);
+    }
+
+    fn dispatch(
+        command: EditorCommand,
+        bundle: &EditorLaunchBundle,
+        context: &std::rc::Rc<EditorLaunchContext>,
+        from_palette: bool,
+    ) {
         use EditorCommand::*;
         let focus = FocusChainHolder::current();
         let edit = match command {
@@ -130,6 +151,7 @@ impl EditorCommandDispatcher {
             _ => None,
         };
         if let Some(edit) = edit
+            && !from_palette
             && focus
                 .as_ref()
                 .is_some_and(|focus| focus.perform_text_edit(edit))
@@ -139,14 +161,24 @@ impl EditorCommandDispatcher {
         let app = &bundle.app;
         let store = &app.store;
         if store.pending_close_request().is_some()
-            || focus
-                .as_ref()
-                .is_some_and(|focus| focus.modal_root().is_some())
+            || (!from_palette
+                && focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.modal_root().is_some()))
             || !EditorWorkspaceCommandPolicy::allows(&command, store.content())
         {
             return;
         }
         match command {
+            ShowCommandPalette(scope) => {
+                store.dispatch(EditorAction::SetCommandPaletteQuery(
+                    cove_ui_compose::primitives::text::TextBuffer::new(scope.prefix()),
+                ));
+                store.dispatch(EditorAction::SetCommandPaletteVisible(true));
+            }
+            ShowView(view) => bundle.studio.show(view),
+            ToggleView => bundle.studio.toggle_view(),
+            FocusAssistant => bundle.studio.focus(),
             Plugin { plugin_id, name } => {
                 if let Err(error) = app.run_plugin_command(&plugin_id, &name, None) {
                     app.log_console(

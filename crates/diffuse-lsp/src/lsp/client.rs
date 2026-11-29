@@ -21,6 +21,7 @@ use crate::byte_stream::{LspDecoder, LspMessageFramer, LspNotification};
 use crate::configuration::LanguageServerConfiguration;
 use crate::lsp::connection::LspConnection;
 use crate::lsp::error::{LspClientError, LspFailure};
+use crate::lsp::transport::TransportEvents;
 
 /// A pending request: where to deliver its outcome.
 type Pending = BTreeMap<i64, Sender<Result<Option<Vec<u8>>, LspClientError>>>;
@@ -29,7 +30,7 @@ type Pending = BTreeMap<i64, Sender<Result<Option<Vec<u8>>, LspClientError>>>;
 struct ClientState {
     pending: Pending,
     next_request_id: i64,
-    notification_handler: Option<Box<dyn Fn(LspNotification) + Send + Sync>>,
+    notification_handler: Option<Arc<dyn Fn(LspNotification) + Send + Sync>>,
     failure_handler: Option<Box<dyn Fn(LspFailure) + Send + Sync>>,
     stderr_tail: Vec<u8>,
     is_shutting_down: bool,
@@ -102,15 +103,18 @@ impl LspClient {
             return Ok(());
         }
         self.stop();
-        let connection =
+        let mut connection =
             LspConnection::new(&self.configuration).map_err(|error| match error {
                 LspClientError::LaunchFailed(reason) => LspClientError::LaunchFailed(reason),
                 other => LspClientError::LaunchFailed(other.to_string()),
             })?;
         let connection_id = connection.id;
+        let events = connection.transport_mut().take_events().ok_or_else(|| {
+            LspClientError::LaunchFailed("The language server has no event stream".into())
+        })?;
         {
             let mut state = self.state_guard();
-            state.notification_handler = notification_handler;
+            state.notification_handler = notification_handler.map(Arc::from);
             state.failure_handler = on_failure;
             state.is_shutting_down = false;
             state.stderr_tail.clear();
@@ -121,9 +125,12 @@ impl LspClient {
         let client = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("diffuse.lsp.reader".to_string())
-            .spawn(move || client.read_loop(connection_id));
+            .spawn(move || client.read_loop(connection_id, events));
         if let Err(error) = spawned {
-            self.fail_connection(LspClientError::ProtocolViolation(format!("{error}")));
+            self.fail_connection_for(
+                connection_id,
+                LspClientError::ProtocolViolation(format!("{error}")),
+            );
         }
         Ok(())
     }
@@ -355,19 +362,19 @@ impl LspClient {
 
     // MARK: - Reader thread
 
-    fn read_loop(self: Arc<Self>, connection_id: u64) {
+    fn read_loop(self: Arc<Self>, connection_id: u64, mut events: TransportEvents) {
         let mut decoder = LspDecoder::new();
         loop {
-            let next = {
-                // Take the transport out of the guard only for the blocking read.
-                let mut guard = self.connection_guard();
-                match guard.as_mut() {
-                    Some(connection) if connection.id == connection_id => {
-                        connection.transport_mut().next_event()
-                    }
-                    _ => return,
-                }
-            };
+            // Keep the blocking read independent of the connection used by
+            // writes and shutdown. An idle server needs an initialize request.
+            let next = events.next();
+            if !self
+                .connection_guard()
+                .as_ref()
+                .is_some_and(|connection| connection.id == connection_id)
+            {
+                return;
+            }
             let Some(event) = next else {
                 self.fail_connection_for(connection_id, LspClientError::ConnectionClosed);
                 return;
@@ -470,18 +477,9 @@ impl LspClient {
     }
 
     fn dispatch_notification(&self, notification: LspNotification) {
-        // Re-take the guard only to borrow the handler, then drop it before the
-        // callback runs so the callback may re-enter the client.
-        let handler_ptr: Option<*const (dyn Fn(LspNotification) + Send + Sync)> = {
-            let state = self.state_guard();
-            state.notification_handler.as_deref().map(|handler| handler as *const _)
-        };
-        if let Some(handler_ptr) = handler_ptr {
-            // SAFETY: the handler is owned by `state` and not removed during this
-            // call; the pointer is dropped before any re-entrant mutation.
-            unsafe {
-                (*handler_ptr)(notification);
-            }
+        let handler = self.state_guard().notification_handler.clone();
+        if let Some(handler) = handler {
+            handler(notification);
         }
     }
 
@@ -583,14 +581,20 @@ impl LspClient {
     }
 
     fn fail_connection_for(&self, connection_id: u64, error: LspClientError) {
-        let matches = {
-            let guard = self.connection_guard();
-            guard.as_ref().is_some_and(|connection| connection.id == connection_id)
+        let old = {
+            let mut guard = self.connection_guard();
+            if guard
+                .as_ref()
+                .is_some_and(|connection| connection.id == connection_id)
+            {
+                guard.take()
+            } else {
+                None
+            }
         };
-        if !matches {
-            return;
+        if let Some(old) = old {
+            self.connection_failed(old, error);
         }
-        self.fail_connection(error);
     }
 
     fn fail_connection(&self, error: LspClientError) {
@@ -598,9 +602,16 @@ impl LspClient {
         let Some(old) = old else {
             return;
         };
+        self.connection_failed(old, error);
+    }
+
+    fn connection_failed(&self, old: LspConnection, error: LspClientError) {
         let failure = {
             let state = self.state_guard();
-            LspFailure::new(error.clone(), String::from_utf8_lossy(&state.stderr_tail).into_owned())
+            LspFailure::new(
+                error.clone(),
+                String::from_utf8_lossy(&state.stderr_tail).into_owned(),
+            )
         };
         let handler = {
             let mut state = self.state_guard();
@@ -616,9 +627,7 @@ impl LspClient {
         }
         old.close();
         self.fail_pending(error);
-        if !shutting_down
-            && let Some(handler) = handler
-        {
+        if !shutting_down && let Some(handler) = handler {
             handler(failure);
         }
     }
@@ -641,7 +650,11 @@ impl LspClient {
 
 impl Drop for LspClient {
     fn drop(&mut self) {
-        if let Some(connection) = self.connection.get_mut().unwrap_or_else(|error| error.into_inner()).take()
+        if let Some(connection) = self
+            .connection
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
         {
             connection.close();
         }

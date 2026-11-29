@@ -181,3 +181,18 @@ fn release_drops_the_surface() {
     assert!(weak.upgrade().is_none());
     EditorAssistantSurface::release(&host);
 }
+
+#[test]
+fn explicitly_selecting_agent_keeps_its_view_when_another_plugin_precedes_it() {
+    let other = EditorStudioView::new("studio.other.tools");
+    let host = host_with_surface(vec![
+        EditorStudioView::make(),
+        other.clone(),
+        EditorStudioView::agent(),
+    ]);
+    let surface = EditorAssistantSurface::of(&host);
+    surface.show(other);
+    surface.show(EditorStudioView::agent());
+    assert_eq!(surface.view(), EditorStudioView::agent());
+    EditorAssistantSurface::release(&host);
+}

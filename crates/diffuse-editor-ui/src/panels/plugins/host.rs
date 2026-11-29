@@ -53,13 +53,13 @@ impl Drop for ObservedWorkbenchCatalog {
     }
 }
 
-/// Starts a contributed panel's session when its dock tab mounts.
-pub(crate) struct DockedPluginView {
+/// Resolves and starts a contributed panel's session when it mounts.
+pub(crate) struct PluginPanelView {
     pub app: Rc<EditorApplication>,
     pub id: String,
 }
 
-impl View for DockedPluginView {
+impl View for PluginPanelView {
     fn body(&self, scope: &Scope) -> AnyView {
         let catalog = scope
             .state(|| Rc::new(ObservedWorkbenchCatalog::new(self.app.workbench())))

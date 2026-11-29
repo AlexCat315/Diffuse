@@ -278,7 +278,7 @@ impl TaskStatus {
 
 impl View for TaskStatus {
     fn body(&self, _scope: &Scope) -> AnyView {
-        let Some(run) = self.tasks.snapshot.get().run else {
+        let Some(run) = self.tasks.snapshot.binding().get().run else {
             return EmptyView.erased();
         };
         let status = if run.is_running {

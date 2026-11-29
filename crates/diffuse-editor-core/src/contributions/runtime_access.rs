@@ -8,6 +8,8 @@ use diffuse_plugin::lifecycle::status::PluginManagerError;
 use diffuse_plugin::plugin_authorization::PluginExecutionBinding;
 
 use crate::application::plugins::contributions::PluginContributions;
+use crate::contributions::languages::{ContributedLanguage, LanguageCatalog};
+use crate::scripting::toolchain::resolution::SwiftToolchain;
 use crate::tasks::catalog::TaskProvider;
 use crate::version_control::providers::VersionControlProvider;
 
@@ -20,9 +22,11 @@ pub type RuntimeResolver = Arc<
         + Send
         + Sync,
 >;
+type ToolchainProvider = Arc<dyn Fn() -> Option<SwiftToolchain> + Send + Sync>;
 
 pub struct PluginRuntimeAccess {
     resolver: Mutex<Option<RuntimeResolver>>,
+    toolchain: Mutex<Option<ToolchainProvider>>,
     pub contributions: Arc<PluginContributions>,
 }
 
@@ -30,6 +34,7 @@ impl PluginRuntimeAccess {
     pub fn new(contributions: Arc<PluginContributions>) -> Self {
         PluginRuntimeAccess {
             resolver: Mutex::new(None),
+            toolchain: Mutex::new(None),
             contributions,
         }
     }
@@ -48,6 +53,36 @@ impl PluginRuntimeAccess {
 
     pub fn task_providers(&self) -> Vec<TaskProvider> {
         TaskProvider::registered(&self.package_snapshot())
+    }
+
+    pub(crate) fn script_language(&self) -> Option<ContributedLanguage> {
+        LanguageCatalog::from_packages(
+            self.contributions
+                .languages
+                .snapshot()
+                .values
+                .into_iter()
+                .map(|package| package.value)
+                .collect(),
+        )
+        .script_server()
+        .cloned()
+    }
+
+    pub(crate) fn set_toolchain_provider(&self, provider: ToolchainProvider) {
+        *self
+            .toolchain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(provider);
+    }
+
+    pub(crate) fn rust_toolchain(&self) -> Option<SwiftToolchain> {
+        let provider = self
+            .toolchain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        provider()
     }
 
     pub fn version_control_providers(&self) -> Vec<VersionControlProvider> {

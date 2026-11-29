@@ -41,6 +41,8 @@ pub enum SwiftToolchainError {
     UnsupportedPlatform,
     #[error("A Rust toolchain installation is already in progress.")]
     InstallationInProgress,
+    #[error("cancelled")]
+    Cancelled,
 }
 
 pub struct SwiftToolchainResolver;

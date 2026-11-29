@@ -1890,6 +1890,17 @@ impl ScriptWorkspaceModel {
         activate: ToolchainTransition,
         recover: ToolchainTransition,
     ) -> Result<(), DynamicScriptManagerError> {
+        self.configure_rust_toolchain(path, preferences_directory, None, activate, recover)
+    }
+
+    pub(crate) fn configure_rust_toolchain(
+        &self,
+        path: Option<&str>,
+        preferences_directory: &Path,
+        release_version: Option<&str>,
+        activate: ToolchainTransition,
+        recover: ToolchainTransition,
+    ) -> Result<(), DynamicScriptManagerError> {
         {
             let mut state = self.lock();
             state.toolchain_activity_generation = new_uuid();
@@ -1919,7 +1930,7 @@ impl ScriptWorkspaceModel {
 
         match self
             .manager
-            .configure_swift_toolchain(path, preferences_directory, &activation)
+            .configure_rust_toolchain(path, preferences_directory, release_version, &activation)
         {
             Ok(()) => {
                 let swift_toolchain = self.manager.swift_toolchain();
@@ -1979,7 +1990,8 @@ impl ScriptWorkspaceModel {
 
     /// Swift `private func finishToolchainLanguageServiceChange()`.
     fn finish_toolchain_language_service_change(&self) {
-        let is_bound = self.manager.language_plugin.is_bound();
+        let plugin = &self.manager.language_plugin;
+        let can_connect = plugin.is_bound() || plugin.request_activation().is_some();
         let should_suspend = {
             let mut state = self.lock();
             let Some(intent) = state.toolchain_language_intent.take() else {
@@ -1988,7 +2000,7 @@ impl ScriptWorkspaceModel {
             if !(intent.did_suspend || intent.suspended != state.language_service_suspended) {
                 return;
             }
-            intent.suspended || !is_bound
+            intent.suspended || !can_connect
         };
         if should_suspend {
             self.suspend_language_service();

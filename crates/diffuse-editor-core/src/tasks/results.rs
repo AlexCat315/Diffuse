@@ -1,10 +1,10 @@
 //! `Editor/Sources/EditorCore/Tasks/Results.swift`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A project as its task plugin describes it: what can run, and sections of
 /// named items such as products, targets and dependencies.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskProjectDescription {
     pub name: String,
     /// Targets `run` accepts.
@@ -12,20 +12,20 @@ pub struct TaskProjectDescription {
     pub sections: Vec<TaskProjectSection>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskProjectSection {
     pub title: String,
     pub items: Vec<TaskProjectItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskProjectItem {
     pub name: String,
     pub detail: String,
 }
 
 /// A compiler or linker message a task plugin read from output.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskProblem {
     /// As printed: absolute, or relative to the project folder.
     pub file: String,
@@ -48,7 +48,7 @@ impl TaskProblem {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskProblemSeverity {
     Error,
@@ -66,7 +66,7 @@ impl TaskProblemSeverity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskTest {
     /// `Group.Subgroup/test`: everything before the slash groups the test.
     pub id: String,
@@ -92,7 +92,7 @@ impl TaskTest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskTestStatus {
     NotRun,
@@ -174,7 +174,7 @@ pub enum TaskOutputEvent {
 }
 
 /// What a task plugin returns for every task but `describe`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskReport {
     pub exit: i32,
     pub problems: Vec<TaskProblem>,

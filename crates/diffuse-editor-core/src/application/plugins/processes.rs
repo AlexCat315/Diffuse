@@ -13,7 +13,9 @@ use diffuse_plugin::plugin_authorization::PluginAuthorizationRecord;
 use diffuse_plugin::processes::contract::PluginProcessContext;
 
 use crate::application::editor_application::EditorApplication;
+use crate::application::plugins::language_service::PluginLanguageService;
 use crate::contributions::runtime_access::PluginRuntimeAccess;
+use crate::contributions::tool::ContributionTool;
 use crate::version_control::providers::VersionControlProvider;
 
 impl EditorApplication {
@@ -83,9 +85,24 @@ impl EditorApplication {
             .collect::<Vec<_>>()
             .join(&separator.to_string());
         let search = ProcessEnvironment::setting(&joined, "PATH", &environment);
+        let builtin_rust = authorization.plugin_id == PluginLanguageService::plugin_id();
+        let toolchain = builtin_rust.then(|| runtime.rust_toolchain()).flatten();
         for rule in &permissions.processes {
-            if let Some(executable) = ToolLocator::executable(&rule.command, &search)
-                && !PathIdentity::contains(&executable, &root, true)
+            let selected = match (rule.id.as_str(), rule.command.as_str()) {
+                ("language-server", "rust-analyzer") => toolchain
+                    .as_ref()
+                    .map(|toolchain| toolchain.language_server_url.clone()),
+                ("cargo", "cargo") if builtin_rust => toolchain
+                    .as_ref()
+                    .and_then(|toolchain| toolchain.environment.get("CARGO").map(PathBuf::from))
+                    .or_else(|| {
+                        ContributionTool::locate("cargo", &search).map(|tool| tool.executable)
+                    }),
+                _ => None,
+            };
+            if let Some(executable) = selected
+                .or_else(|| ToolLocator::executable(&rule.command, &search))
+                && !PathIdentity::contains(&PathIdentity::canonical_url(&executable), &root, true)
             {
                 context.executables.insert(rule.command.clone(), executable);
             }

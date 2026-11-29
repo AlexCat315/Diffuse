@@ -3,11 +3,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use cove_system::paths::PathIdentity;
 use diffuse_plugin::contract::host_permissions::PluginProcessPermission;
+use diffuse_plugin::contribution::processes::systems::TaskContribution;
 use diffuse_plugin::host::plugin_host_process_client::PluginHostProcessClient;
 use diffuse_plugin::host::plugin_host_rpc::PluginPreparedCapabilityResult;
 use diffuse_plugin::plugin_authorization::PluginExecutionBinding;
 
+use crate::application::plugins::{
+    bundled::BundledPlugins, language_service::PluginLanguageService,
+};
 use crate::contributions::runtime_access::PluginRuntimeAccess;
 use crate::contributions::tool::ContributionTool;
 
@@ -76,17 +81,35 @@ impl StepPlugins {
         provider: &StepProvider,
         workspace: &Path,
     ) -> Result<StepPlugin, StepError> {
-        let Some(tool) =
-            ContributionTool::locate_with_process_environment(&provider.process.command)
-        else {
-            return Err(StepError::ToolMissing(provider.process.command.clone()));
-        };
         let runtime = self.runtime.clone();
         let plugin_id = provider.plugin_id.clone();
         let activation_event = provider.activation_event.clone();
+        let bundled_cargo = provider.entry_point == TaskContribution::ENTRY_POINT
+            && provider.process.command == "cargo"
+            && plugin_id == PluginLanguageService::plugin_id()
+            && BundledPlugins::plugin(&plugin_id).is_some_and(|bundled| {
+                PathIdentity::canonical_url(&bundled.package)
+                    == PathIdentity::canonical_url(&provider.package)
+            });
+        let selected_tool = if bundled_cargo {
+            runtime.rust_toolchain().and_then(|toolchain| {
+                Some(ContributionTool {
+                    executable: toolchain.environment.get("CARGO")?.into(),
+                    environment: toolchain.environment,
+                })
+            })
+        } else {
+            None
+        };
+        let tool = selected_tool
+            .or_else(|| {
+                ContributionTool::locate_with_process_environment(&provider.process.command)
+            })
+            .ok_or_else(|| StepError::ToolMissing(provider.process.command.clone()))?;
         Ok(StepPlugin {
             provider: provider.clone(),
             tool,
+            bundled_cargo,
             workspace: workspace.to_path_buf(),
             runtime: Arc::new(move || {
                 runtime
@@ -102,6 +125,7 @@ pub struct StepPlugin {
     pub provider: StepProvider,
     pub tool: ContributionTool,
     pub workspace: std::path::PathBuf,
+    pub(crate) bundled_cargo: bool,
     pub(crate) runtime: StepRuntimeResolver,
 }
 

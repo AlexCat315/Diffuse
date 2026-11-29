@@ -1193,3 +1193,22 @@
 "Loop Slide" = "Loop Slide";
 "Confirm Loop Cut" = "Confirm Loop Cut";
 "Cancel Loop Cut" = "Cancel Loop Cut";
+
+"Search (> commands, @ files, # entities)" = "Search (> commands, @ files, # entities)";
+"Checking Rust Toolchain…" = "Checking Rust Toolchain…";
+"Downloading Rust…" = "Downloading Rust…";
+"Verifying Rust…" = "Verifying Rust…";
+"Installing Rust…" = "Installing Rust…";
+"Rust Toolchain Not Installed" = "Rust Toolchain Not Installed";
+"No Rust toolchain was found. Install one with rustup." = "No Rust toolchain was found. Install one with rustup.";
+"Open a Rust file to start the language service." = "Open a Rust file to start the language service.";
+"Rust Language Service" = "Rust Language Service";
+"No Rust toolchain" = "No Rust toolchain";
+"No open Rust files" = "No open Rust files";
+"%1$d open Rust file(s), %2$d game script(s)" = "%1$d open Rust file(s), %2$d game script(s)";
+"Rust Toolchains" = "Rust Toolchains";
+"Toolchain directory or rustc path" = "Toolchain directory or rustc path";
+"Download the Rust %@ toolchain with rustup?" = "Download the Rust %@ toolchain with rustup?";
+"Remove the Rust %@ toolchain?" = "Remove the Rust %@ toolchain?";
+"Rust toolchain updated" = "Rust toolchain updated";
+"Confirm before removing the Rust toolchain." = "Confirm before removing the Rust toolchain.";
