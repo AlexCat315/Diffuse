@@ -66,7 +66,7 @@ impl EditorApplication {
         )
     }
 
-    fn read_plugin_entry_point(
+    pub(crate) fn read_plugin_entry_point(
         runtime: &PluginRuntimeAccess,
         plugin_id: &str,
         entry_point: &str,

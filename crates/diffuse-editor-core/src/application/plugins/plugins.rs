@@ -26,7 +26,7 @@ use diffuse_plugin::host::plugin_host_rpc::PluginQuerySnapshot;
 use diffuse_plugin::plugin_authorization::PluginAuthorizationRecord;
 use diffuse_plugin::plugin_authorization::PluginInspection;
 
-use crate::application::editor_application::{EditorApplication, SendableAppHandle};
+use crate::application::editor_application::EditorApplication;
 use crate::application::plugins::editor_plugin_capability_error::EditorPluginCapabilityError;
 use crate::assets::asset_catalog::EditorAssetCatalog;
 use crate::contributions::themes::theme_catalog::EditorThemeCatalog;
@@ -43,16 +43,11 @@ impl EditorApplication {
         if self.plugin_capability_executor.borrow().is_none() {
             return None;
         }
-        let app = SendableAppHandle(Rc::downgrade(self));
+        let host = self.agent_host_calls.dispatcher(self.background_display_waker());
         Some(std::sync::Arc::new(
             move |plugin_id: &str, revision: u64| {
-                let app = app.upgrade().ok_or_else(|| {
-                    Box::new(EditorPluginCapabilityError::PluginNotEnabled(
-                        plugin_id.to_string(),
-                    )) as PluginSnapshotError
-                })?;
-                app.make_plugin_query_snapshot(plugin_id, revision)
-                    .map_err(|error| error as PluginSnapshotError)
+                let plugin_id = plugin_id.to_owned();
+                host.call(move |app| app.make_plugin_query_snapshot(&plugin_id, revision))?
             },
         ))
     }
@@ -374,7 +369,7 @@ impl EditorApplication {
         projection
     }
 
-    pub(super) fn synchronize_plugins(self: &Rc<Self>) -> Result<(), PluginLifecycleError> {
+    pub(crate) fn synchronize_plugins(self: &Rc<Self>) -> Result<(), PluginLifecycleError> {
         use diffuse_capability::capability_contract::CapabilityExposurePolicy;
         use diffuse_intent::BuiltInTypedCapabilityCatalog;
 

@@ -44,6 +44,8 @@ struct LanguageKey {
 
 struct TasksState {
     snapshot: TaskSnapshot,
+    project_refresh: Option<Arc<AtomicBool>>,
+    provider: Option<(String, String)>,
     test_source: Option<TaskTestSource>,
     language_observation: Option<u64>,
     language_key: Option<LanguageKey>,
@@ -82,6 +84,8 @@ impl EditorTasks {
             plugins,
             state: Mutex::new(TasksState {
                 snapshot,
+                project_refresh: None,
+                provider: None,
                 test_source: None,
                 language_observation: None,
                 language_key: None,
@@ -118,36 +122,66 @@ impl EditorTasks {
     // MARK: Project
 
     /// Finds the provider again and re-reads the project's description.
-    pub fn refresh(&self) {
+    pub fn refresh(self: &Arc<Self>) {
         let providers = self.plugins.runtime.task_providers();
         let provider = TaskProvider::provider_for(&self.root, &providers).cloned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let identity = provider.as_ref().map(|provider| {
+            (provider.plugin_id.clone(), provider.contribution.id.clone())
+        });
+        let changed_provider = {
+            let mut state = self.lock();
+            if let Some(previous) = state.project_refresh.replace(cancel.clone()) {
+                previous.store(true, Ordering::Release);
+            }
+            let changed = state.provider != identity;
+            state.provider = identity;
+            changed
+        };
         self.publish(|snapshot| {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
             snapshot.title = provider
                 .as_ref()
                 .map(|provider| provider.contribution.title.clone());
-            if provider.is_none() {
+            if changed_provider || provider.is_none() {
                 snapshot.description = None;
             }
         });
         let Some(provider) = provider else {
             return;
         };
-        let Ok(plugin) = self.plugins.plugin(&provider.step, &self.root) else {
-            return;
-        };
-        let Ok(StepOutcome::Result(data)) = plugin.perform(
-            &serde_json::json!({ "op": "describe" }),
-            None,
-            StepPlugin::WINDOW,
-            None,
-            None,
-        ) else {
-            return;
-        };
-        let Ok(description) = serde_json::from_slice::<TaskProjectDescription>(&data) else {
-            return;
-        };
-        self.publish(|snapshot| snapshot.description = Some(description));
+        let tasks = Arc::downgrade(self);
+        let plugins = self.plugins.clone();
+        let root = self.root.clone();
+        let _ = std::thread::Builder::new().name("editor-task-project-refresh".into()).spawn(move || {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok(plugin) = plugins.plugin(&provider.step, &root) else {
+                return;
+            };
+            let Ok(StepOutcome::Result(data)) = plugin.perform(
+                &serde_json::json!({ "op": "describe" }),
+                None,
+                StepPlugin::WINDOW,
+                None,
+                Some(&cancel),
+            ) else {
+                return;
+            };
+            let Ok(description) = serde_json::from_slice::<TaskProjectDescription>(&data) else {
+                return;
+            };
+            if let Some(tasks) = tasks.upgrade() {
+                tasks.publish(|snapshot| {
+                    if !cancel.load(Ordering::Acquire) {
+                        snapshot.description = Some(description);
+                    }
+                });
+            }
+        });
     }
 
     // MARK: Tests
@@ -279,6 +313,13 @@ impl EditorTasks {
         let state = self.lock();
         if let Some(cancel) = state.runner.as_ref() {
             cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let state = self.lock();
+        for cancel in [&state.runner, &state.project_refresh, &state.test_refresh].into_iter().flatten() {
+            cancel.store(true, Ordering::Release);
         }
     }
 

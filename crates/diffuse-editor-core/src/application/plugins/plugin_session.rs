@@ -90,7 +90,7 @@ pub struct PluginSession {
     pub authorization_store: EditorPluginAuthorizationStore,
     pub components: Arc<PluginComponentStore>,
     pub(super) watched_changes: Arc<Mutex<BTreeSet<String>>>,
-    pub(super) runtime_projection_pending: Arc<AtomicBool>,
+    pub(in crate::application) runtime_projection_pending: Arc<AtomicBool>,
     pub(super) rust_toolchain_job: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     state: Mutex<PluginSessionState>,
     shutdown: Arc<AtomicBool>,

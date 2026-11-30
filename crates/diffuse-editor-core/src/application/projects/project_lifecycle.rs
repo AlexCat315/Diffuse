@@ -69,6 +69,7 @@ impl EditorApplication {
         // Swift's `beginAgentSceneDocument()` bookkeeping: a replacement
         // document invalidates the active request, its proposal and any
         // captured review target set before the new revision is published.
+        self.cancel_agent_transport();
         if self.agent_task_service.borrow().active_task().is_some() {
             self.update_agent_task(
                 crate::ai::chat::editor_agent_task_service::EditorAgentTaskPhase::Cancelled,
@@ -81,7 +82,6 @@ impl EditorApplication {
             execution.confirmation_target_entity_ids.clear();
             execution.proposal = None;
             execution.request_id = None;
-            execution.request_task.take();
         }
         self.store
             .dispatch(EditorAction::SetPendingConfirmationRequest(None));

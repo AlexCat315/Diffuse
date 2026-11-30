@@ -189,3 +189,121 @@ fn review_rejects_a_changed_scene_and_document_replacement_cancels_tasks() {
     app.shutdown();
     let _ = fs::remove_dir_all(&path);
 }
+
+#[path = "../../../../diffuse-ai/src/tests/ai_runtime/fixture_http.rs"]
+#[allow(dead_code)]
+mod inference_fixture;
+
+fn streamed_plan(plan: serde_json::Value) -> inference_fixture::FixtureResponse {
+    let start = serde_json::json!({
+        "type": "content_block_start",
+        "content_block": { "type": "tool_use", "id": "fixture_tool", "name": "execute_edit_plan" },
+    });
+    let delta = serde_json::json!({
+        "type": "content_block_delta",
+        "delta": { "type": "input_json_delta", "partial_json": plan.to_string() },
+    });
+    inference_fixture::FixtureResponse::json(
+        format!("data: {start}\n\ndata: {delta}\n\ndata: [DONE]\n\n").into_bytes(),
+    ).with_header("Content-Type", "text/event-stream")
+}
+
+fn poll_until(app: &Rc<EditorApplication>, condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !condition() {
+        app.poll_watched_plugin_packages();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "agent request did not finish: {:?}",
+            app.store.ai_status_message()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn natural_language_requests_reach_review_and_keep_the_captured_target() {
+    use crate::ai::chat::ai_chat_message::AIChatAssistantState;
+    use diffuse_ai::session::session::Session;
+    use diffuse_ai::session::session_config::SessionConfig;
+
+    let path = directory();
+    let app = launch(&path);
+    let entity = app.scene.default_selection_id().expect("selected entity");
+    app.store.dispatch(EditorAction::SetSelectedEntity(Some(entity)));
+    let endpoint = inference_fixture::FixtureHttpServer::start_with(move |_, _| {
+        streamed_plan(serde_json::json!({
+            "summary": "Renamed fixture",
+            "steps": [{
+                "op": "set_name",
+                "entity_id": format!("scene:{entity}"),
+                "name": "Fixture Rename"
+            }]
+        }))
+    });
+    let mut config = SessionConfig::anthropic("loopback-fixture");
+    config.base_url = endpoint.base_url().into();
+    app.session.replace(Some(std::sync::Arc::new(Session::with_defaults(config))));
+
+    assert!(app.submit_natural_language_intent("Rename the selected entity"));
+    assert!(!app.submit_natural_language_intent("A second request"));
+    app.store.dispatch(EditorAction::SetSelectedEntity(None));
+    poll_until(&app, || app.agent_execution.borrow().request_id.is_none());
+
+    assert_eq!(app.store.agent_tasks()[0].phase, EditorAgentTaskPhase::AwaitingReview, "{:?}", app.store.ai_status_message());
+    assert!(app.store.chat_messages().iter().any(|message| matches!(
+        message.assistant_state,
+        Some(AIChatAssistantState::PendingConfirmation { .. })
+    )));
+    assert_ne!(app.scene.entity_summary(Some(entity)).unwrap().name, "Fixture Rename");
+    assert!(!app.submit_natural_language_intent("Make another change before review"));
+    app.accept_pending_confirmation();
+    assert_eq!(app.scene.entity_summary(Some(entity)).unwrap().name, "Fixture Rename");
+    assert!(app.can_undo());
+    app.shutdown();
+    let _ = fs::remove_dir_all(path);
+}
+
+#[test]
+fn a_replaced_scene_drops_a_late_natural_language_reply() {
+    use crate::ai::chat::ai_chat_message::AIChatAssistantState;
+    use diffuse_ai::session::session::Session;
+    use diffuse_ai::session::session_config::SessionConfig;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let path = directory();
+    let app = launch(&path);
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let endpoint = inference_fixture::FixtureHttpServer::start_with({
+        let entered = entered.clone();
+        let release = release.clone();
+        move |_, _| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            entered.store(true, Ordering::Release);
+            while !release.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            streamed_plan(serde_json::json!({ "summary": "Old document", "steps": [] }))
+        }
+    });
+    let mut config = SessionConfig::anthropic("loopback-fixture");
+    config.base_url = endpoint.base_url().into();
+    app.session.replace(Some(Arc::new(Session::with_defaults(config))));
+    assert!(app.submit_natural_language_intent("Check this scene"));
+    poll_until(&app, || entered.load(Ordering::Acquire));
+    app.create_empty_scene();
+    release.store(true, Ordering::Release);
+    poll_until(&app, || app.agent_execution.borrow().worker_gate.try_lock().is_ok());
+    app.poll_watched_plugin_packages();
+    assert!(app.agent_execution.borrow().request_id.is_none());
+    assert_eq!(app.store.agent_tasks()[0].phase, EditorAgentTaskPhase::Cancelled);
+    assert!(app.store.chat_messages().iter().all(|message| !matches!(
+        message.assistant_state,
+        Some(AIChatAssistantState::Replied(_) | AIChatAssistantState::PendingConfirmation { .. })
+    )));
+    assert!(app.store.pending_confirmation_request().is_none());
+    app.shutdown();
+    let _ = fs::remove_dir_all(path);
+}

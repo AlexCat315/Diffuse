@@ -543,8 +543,22 @@ impl Session {
         signal: &Signal,
         on_progress: Option<&SessionProgressHandler>,
     ) -> Result<Proposal, SessionError> {
+        self.process_cancellable(signal, on_progress, None)
+    }
+
+    /// Rejects a cancelled request before reserving a run. An owning caller
+    /// that cancels after reservation can stop it with `cancel_active_run`.
+    pub fn process_cancellable(
+        &self,
+        signal: &Signal,
+        on_progress: Option<&SessionProgressHandler>,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Proposal, SessionError> {
         let run_id = {
             let mut state = self.state();
+            if cancelled.is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err(SessionError::InferenceCancelled);
+            }
             if state.active_inference_id.is_some() {
                 return Err(SessionError::InferenceAlreadyRunning);
             }

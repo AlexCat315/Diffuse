@@ -81,32 +81,34 @@ pub(crate) fn step(request: &Value, stdout: &str) -> Value {
         "test" => {
             let mut arguments = vec!["test".into()];
             if let Some(filter) = request["filter"].as_str() {
-                let (package, test) = if filter.contains(" (line ") {
+                let (group, test) = if filter.contains(" (line ") {
                     (None, filter)
                 } else {
-                    filter.split_once('/')
+                    filter
+                        .split_once('/')
                         .map_or((None, filter), |(package, test)| (Some(package), test))
                 };
-                if test.is_empty()
-                    || test.starts_with('-')
-                    || test.contains('\0')
-                    || package.is_some_and(|name| !valid_target(name))
-                {
+                if test.is_empty() || test.starts_with('-') || test.contains('\0') {
                     return json!({ "error": "Name a Cargo test." });
                 }
-                if let Some(package) = package {
-                    arguments.push(format!("--package={package}"));
+                if let Some(group) = group {
+                    let Some(selection) = test_selection(group) else {
+                        return json!({ "error": "Name a Cargo test target." });
+                    };
+                    arguments.extend(selection);
                 }
                 arguments.extend([
                     "--message-format=short".into(),
                     "--color=never".into(),
                     "--".into(),
                     "--exact".into(),
+                    "--include-ignored".into(),
                     test.into(),
                 ]);
                 return report_step(arguments);
             }
             arguments.push("--workspace".into());
+            arguments.push("--no-fail-fast".into());
             arguments
         }
         "run" => {
@@ -133,6 +135,23 @@ pub(crate) fn step(request: &Value, stdout: &str) -> Value {
 
 fn report_step(arguments: Vec<String>) -> Value {
     json!({ "run": arguments, "next": "report", "stream": true })
+}
+
+fn test_selection(group: &str) -> Option<Vec<String>> {
+    let mut fields = group.splitn(3, "::");
+    let package = fields.next().filter(|name| valid_target(name))?;
+    let mut arguments = vec![format!("--package={package}")];
+    match (fields.next(), fields.next()) {
+        (None, None) => {}
+        (Some("lib"), None) => arguments.push("--lib".into()),
+        (Some(kind @ ("bin" | "test" | "example" | "bench")), Some(target))
+            if valid_target(target) =>
+        {
+            arguments.push(format!("--{kind}={target}"));
+        }
+        _ => return None,
+    }
+    Some(arguments)
 }
 
 fn valid_target(name: &str) -> bool {
@@ -240,7 +259,13 @@ fn problem(line: &str) -> Option<TaskProblem> {
         let column = location.next()?.parse().ok()?;
         let line = location.next()?.parse().ok()?;
         let file = location.next()?.to_owned();
-        Some(TaskProblem { file, line, column, severity, message: message.to_owned() })
+        Some(TaskProblem {
+            file,
+            line,
+            column,
+            severity,
+            message: message.to_owned(),
+        })
     })
 }
 
@@ -304,5 +329,51 @@ fn result_id(name: &str, known: &[&str], filter: Option<&str>) -> String {
     match (matches.next(), matches.next()) {
         (Some(id), None) => id.to_owned(),
         _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_diagnostics_keep_windows_paths_and_deduplicate() {
+        let line = r"C:\work\draft: 2\src\lib.rs:12:7: error[E0308]: expected value: got a type";
+        let reports = problems(&format!("{line}\n{line}\nwarning: 1 emitted"));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].file, r"C:\work\draft: 2\src\lib.rs");
+        assert_eq!((reports[0].line, reports[0].column), (12, 7));
+        assert_eq!(reports[0].severity, TaskProblemSeverity::Error);
+        assert_eq!(reports[0].message, "expected value: got a type");
+    }
+
+    #[test]
+    fn selected_tests_use_their_package_target_and_exact_filter() {
+        let plan = step(
+            &json!({
+                "op": "test",
+                "filter": "example::test::integration/fixtures::round_trip",
+            }),
+            "",
+        );
+        assert_eq!(
+            plan["run"],
+            json!([
+                "test",
+                "--package=example",
+                "--test=integration",
+                "--message-format=short",
+                "--color=never",
+                "--",
+                "--exact",
+                "--include-ignored",
+                "fixtures::round_trip",
+            ])
+        );
+        let invalid = step(
+            &json!({ "op": "test", "filter": "example::bin::--workspace/test" }),
+            "",
+        );
+        assert!(invalid.get("error").is_some());
     }
 }

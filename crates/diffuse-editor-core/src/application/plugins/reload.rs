@@ -76,6 +76,7 @@ impl EditorApplication {
 
     pub fn poll_watched_plugin_packages(self: &Rc<Self>) {
         self.apply_pending_plugin_effects();
+        self.poll_agent_request();
         if self.plugin_session.is_updating() {
             return;
         }

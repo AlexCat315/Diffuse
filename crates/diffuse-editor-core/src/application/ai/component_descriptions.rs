@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use diffuse_ai::session::session::ComponentDescriptionProvider;
 
-use crate::application::editor_application::{EditorApplication, SendableAppHandle};
+use crate::application::editor_application::EditorApplication;
 
 impl EditorApplication {
     /// `makeComponentDescriptionProvider()` — reads the scene's component
@@ -12,10 +12,10 @@ impl EditorApplication {
     pub fn make_component_description_provider(
         self: &Rc<Self>,
     ) -> ComponentDescriptionProvider {
-        let app = SendableAppHandle(Rc::downgrade(self));
+        let host = self.agent_host_calls.dispatcher(self.background_display_waker());
         std::sync::Arc::new(move |type_id: Option<&str>| {
-            app.upgrade()
-                .map(|app| app.scene.component_descriptions(type_id))
+            let type_id = type_id.map(str::to_owned);
+            host.call(move |app| app.scene.component_descriptions(type_id.as_deref()))
                 .unwrap_or_default()
         })
     }

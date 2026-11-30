@@ -25,8 +25,7 @@ use crate::ai::chat::editor_ai_settings::{
     AICredentialSource, AICredentialStore, EditorAISettings, EditorCapabilitySettings,
 };
 use crate::ai::chat::editor_agent_task_service::EditorAgentTaskPhase;
-use crate::ai::editor_project_tools::EditorProjectToolError;
-use crate::application::editor_application::{EditorApplication, SendableAppHandle};
+use crate::application::editor_application::EditorApplication;
 use crate::contributions::ai_providers::{AIProviderCatalog, AIProviderDescriptor};
 use crate::scripting::dynamic::project_script_catalog::ProjectScriptCatalogEntry;
 use crate::state::editor_reducer::EditorAction;
@@ -186,6 +185,7 @@ impl EditorApplication {
     /// `cancelActiveAIRequest()` — drops the confirmation, marks the task and
     /// message cancelled, and aborts the in-flight request.
     pub fn cancel_active_ai_request(&self) {
+        self.cancel_agent_transport();
         if self.agent_execution.borrow().proposal.is_some()
             && self.store.pending_confirmation_request().is_some()
         {
@@ -203,7 +203,6 @@ impl EditorApplication {
         }
         let mut execution = self.agent_execution.borrow_mut();
         execution.request_id = None;
-        execution.request_task.take();
         execution.proposal = None;
     }
 
@@ -428,14 +427,11 @@ impl EditorApplication {
 
     /// The session-facing form of `makeProjectToolExecutor()`.
     fn make_project_tool_executor_arc(self: &Rc<Self>) -> ProjectToolExecutor {
-        let app = SendableAppHandle(Rc::downgrade(self));
+        let host = self.agent_host_calls.dispatcher(self.background_display_waker());
         std::sync::Arc::new(move |name: String, input: Vec<u8>| {
-            let app = app.upgrade().ok_or_else(|| {
-                Box::new(EditorProjectToolError::new("Editor is unavailable."))
-                    as Box<dyn std::error::Error + Send + Sync>
-            })?;
-            app.execute_project_tool(&name, &input, ToolCallOrigin::AgentSession)
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+            Ok(host.call(move |app| {
+                app.execute_project_tool(&name, &input, ToolCallOrigin::AgentSession)
+            })??)
         })
     }
 }

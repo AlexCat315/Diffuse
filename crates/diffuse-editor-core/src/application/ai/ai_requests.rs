@@ -1,28 +1,471 @@
 //! `Editor/Sources/EditorCore/Application/AI/AIRequests.swift`.
 //!
-//! Commit-policy installation, plan submission and confirmation resolution.
-//! `submitNaturalLanguageIntent` lands with the session wiring in `Plugins.swift`
-//! (`activatePlugins`, harness activation), which this extension calls.
+//! Natural-language requests, commit policies, plans, and confirmation resolution.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use diffuse_ai::planning::proposal::Proposal;
+use diffuse_ai::planning::scene_edit_plan_executor::SceneEditPlanExecutor;
+use diffuse_ai::session::session::Session;
+use diffuse_ai::session::signal::Signal;
+use diffuse_intent::BuiltInTypedCapabilityCatalog;
+use diffuse_intent::planning::intent_ir::IntentSource;
 
 use diffuse_intent::intent_runtime_coordinator::CapabilityInvocationResult;
 use diffuse_intent::invocation::capability_invocation::{
     ConfirmationAnswer, ConfirmationAnswerOutcome, ConfirmationResolution,
 };
 use diffuse_intent::invocation::capability_invocation_planning::CapabilityInvocationContext;
-use diffuse_intent::transactions::transaction_ir::TransactionOperation;
 use diffuse_intent::pipeline::commit_pipeline::{
     CommitDecision, CommitEntry, CommitHandlerError, CommitRequest,
 };
 use diffuse_intent::transactions::transaction_ir::TransactionIR;
-use diffuse_scene::entity_id::EntityID;
+use diffuse_intent::transactions::transaction_ir::TransactionOperation;
 
-use crate::ai::chat::editor_ai_request_policy::EditorPlanSubmissionError;
+use crate::ai::chat::ai_chat_message::{AIChatAssistantState, AIChatMessage, AIChatMessageRole};
+use crate::ai::chat::editor_agent_task_service::{EditorAgentTaskPhase, EditorAgentTaskTarget};
+use crate::ai::chat::editor_ai_request_policy::{EditorAIRequestPolicy, EditorPlanSubmissionError};
 use crate::application::editor_application::{EditorApplication, SendableAppHandle};
+use crate::application::plugins::editor_plugin_capability_error::EditorPluginCapabilityError;
 use crate::state::editor_reducer::EditorAction;
 use crate::state::editor_state::EditorConsoleSeverity;
 use crate::state::workspace::editor_workbench_state::EditorIssueTarget;
+
+type RequestFailure = Box<dyn std::error::Error + Send + Sync>;
+
+enum AgentRequestEvent {
+    PluginsReady(Result<(), String>),
+    Finished(Result<Box<Proposal>, String>),
+}
+
+#[derive(Default)]
+struct AgentRequestUpdates {
+    event: Option<AgentRequestEvent>,
+    progress: Option<String>,
+    context_warnings: Vec<(String, String)>,
+}
+
+pub(crate) struct ActiveAgentRequest {
+    target: EditorAgentTaskTarget,
+    signal: Signal,
+    started: Instant,
+    cancelled: Arc<AtomicBool>,
+    updates: Arc<Mutex<AgentRequestUpdates>>,
+    session: Option<Arc<Session>>,
+}
+
+impl ActiveAgentRequest {
+    pub(crate) fn cancel(self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(session) = self.session {
+            session.cancel_active_run();
+        }
+    }
+}
+
+impl EditorApplication {
+    pub fn is_ai_available(&self) -> bool {
+        self.session.borrow().is_some()
+    }
+
+    /// Reports acceptance so a composing surface can keep a rejected draft.
+    pub fn submit_natural_language_intent(self: &Rc<Self>, text: &str) -> bool {
+        if text.trim().is_empty() || !self.is_active() {
+            return false;
+        }
+        let settings = self.store.ai_settings();
+        let request_running = self.agent_execution.borrow().request_id.is_some();
+        let rejection = if !self.is_scene_authoring_enabled() {
+            Some("Stop simulation before submitting a scene-editing request.")
+        } else if let Some(message) = EditorAIRequestPolicy::rejection_message(
+            self.store.pending_confirmation_request().is_some(),
+            request_running,
+        ) {
+            Some(message)
+        } else if !self.is_ai_available() {
+            Some(if settings.is_enabled() {
+                "The configured AI provider has no usable credential."
+            } else {
+                "No AI provider configured."
+            })
+        } else {
+            None
+        };
+        if let Some(message) = rejection {
+            self.store
+                .dispatch(EditorAction::SetAIStatusMessage(Some(message.into())));
+            return false;
+        }
+
+        let target = EditorAgentTaskTarget::new(
+            self.store.state().document.identity,
+            self.store.scene_revision(),
+            self.store.content(),
+            self.store.selected_entity_ids(),
+            self.store.selected_entity_id(),
+        );
+        let Some(task) = self
+            .agent_task_service
+            .borrow_mut()
+            .begin(text, target.clone())
+        else {
+            self.store.dispatch(EditorAction::SetAIStatusMessage(Some(
+                EditorAIRequestPolicy::REQUEST_IN_FLIGHT_MESSAGE.into(),
+            )));
+            return false;
+        };
+        let user = AIChatMessage::with_default_id(AIChatMessageRole::User, text, None);
+        let assistant = AIChatMessage::with_default_id(
+            AIChatMessageRole::Assistant,
+            "",
+            Some(AIChatAssistantState::Thinking),
+        );
+        let updates: Arc<Mutex<AgentRequestUpdates>> = Arc::default();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let gate = {
+            let mut execution = self.agent_execution.borrow_mut();
+            execution.in_flight = Some(ActiveAgentRequest {
+                target,
+                signal: Signal::NaturalLanguage {
+                    text: text.to_owned(),
+                    locale: self
+                        .store
+                        .language()
+                        .lproj_name()
+                        .unwrap_or_else(|| "en".into()),
+                },
+                started: Instant::now(),
+                cancelled: cancelled.clone(),
+                updates: updates.clone(),
+                session: None,
+            });
+            execution.request_id = Some(task.id);
+            execution.assistant_message_id = Some(assistant.id.clone());
+            execution.worker_gate.clone()
+        };
+        self.store
+            .dispatch(EditorAction::SetAIStatusMessage(Some("Planning...".into())));
+        self.store.dispatch(EditorAction::AppendChatMessage(user));
+        self.store
+            .dispatch(EditorAction::AppendChatMessage(assistant));
+        self.store.dispatch(EditorAction::SetAgentTasks(
+            self.agent_task_service.borrow().tasks().to_vec(),
+        ));
+
+        let plugins = self.plugin_session.manager.clone();
+        let projection_pending = self.plugin_session.runtime_projection_pending.clone();
+        let startup = self.plugin_session.state().bundled_startup.take();
+        let wake = self.background_display_waker();
+        let worker = std::thread::Builder::new()
+            .name("editor-agent-activation".into())
+            .spawn(move || {
+                let _guard = gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(startup) = startup {
+                    let _ = startup.join();
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let outcome = plugins.activate_event("onAIChat").and_then(|_| {
+                    if settings.provider_id.is_empty() || cancelled.load(Ordering::Acquire) {
+                        Ok(())
+                    } else {
+                        plugins.activate_event(&format!("onAIProvider:{}", settings.provider_id))
+                    }
+                });
+                projection_pending.store(true, Ordering::Release);
+                if !cancelled.load(Ordering::Acquire) {
+                    updates
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .event = Some(AgentRequestEvent::PluginsReady(
+                        outcome.map_err(|error| error.to_string()),
+                    ));
+                }
+                wake();
+            });
+        if let Err(error) = worker {
+            self.finish_agent_request(Err(error.to_string()));
+        }
+        true
+    }
+
+    pub(crate) fn poll_agent_request(self: &Rc<Self>) {
+        if !self.is_active() {
+            return;
+        }
+        self.agent_host_calls.poll(self);
+        let (event, progress, warnings, assistant_id) = {
+            let execution = self.agent_execution.borrow();
+            let Some(request) = &execution.in_flight else {
+                return;
+            };
+            let mut updates = request
+                .updates
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                updates.event.take(),
+                updates.progress.take(),
+                std::mem::take(&mut updates.context_warnings),
+                execution.assistant_message_id.clone(),
+            )
+        };
+        self.report_agent_context_warnings(warnings);
+        if let (Some(id), Some(progress)) = (assistant_id, progress) {
+            self.store.dispatch(EditorAction::UpdateChatMessage {
+                id,
+                assistant_state: AIChatAssistantState::Streaming(progress),
+            });
+        }
+        match event {
+            Some(AgentRequestEvent::PluginsReady(result)) => {
+                let projection = self.synchronize_plugins().map_err(|error| error.to_string());
+                let result = result.and(projection);
+                if let Err(error) = result.and_then(|()| self.start_agent_inference()) {
+                    self.finish_agent_request(Err(error));
+                }
+            }
+            Some(AgentRequestEvent::Finished(result)) => self.finish_agent_request(result),
+            None => {}
+        }
+    }
+
+    fn start_agent_inference(&self) -> Result<(), String> {
+        let (target, signal, cancelled, updates, gate) = {
+            let execution = self.agent_execution.borrow();
+            let Some(request) = &execution.in_flight else {
+                // Re-projecting an updated provider may have cancelled this turn.
+                return Ok(());
+            };
+            (
+                request.target.clone(),
+                request.signal.clone(),
+                request.cancelled.clone(),
+                request.updates.clone(),
+                execution.worker_gate.clone(),
+            )
+        };
+        self.validate_agent_task_target(&target)
+            .map_err(|error| error.to_string())?;
+        let session = self
+            .session
+            .borrow()
+            .clone()
+            .ok_or_else(|| "The configured AI provider is unavailable.".to_owned())?;
+        if let Some(request) = self.agent_execution.borrow_mut().in_flight.as_mut() {
+            request.session = Some(session.clone());
+        }
+        let harness = self.agent_harness().map_err(|error| error.to_string())?;
+        let mut scope = self.make_agent_workflow_scope(&target);
+        let contexts = self.agent_context_reader(&target);
+        let pending_setup = self.pending_ai_setup_task.borrow_mut().take();
+        let pending_world = self.pending_world_observation_task.borrow_mut().take();
+        let host = self.agent_host_calls.worker();
+        let wake = self.background_display_waker();
+        std::thread::Builder::new()
+            .name("editor-agent-inference".into())
+            .spawn(move || {
+                let _guard = gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for task in [pending_setup, pending_world].into_iter().flatten() {
+                    let _ = task.join();
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let read = contexts.read(Some(&cancelled));
+                scope.agent.sections = read.sections;
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                updates
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .context_warnings = read.warnings;
+                wake();
+                let (driver, harness_id) = harness.map_or((None, None), |harness| {
+                    (Some(harness.driver), Some(harness.id))
+                });
+                let progress = {
+                    let cancelled = cancelled.clone();
+                    let updates = updates.clone();
+                    let wake = wake.clone();
+                    move |text| {
+                        if !cancelled.load(Ordering::Acquire) {
+                            updates
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .progress = Some(text);
+                            wake();
+                        }
+                    }
+                };
+                let _host_binding = host.bind(cancelled.clone());
+                let outcome = session
+                    .set_harness(driver, harness_id)
+                    .and_then(|()| session.set_workflow_scope(scope))
+                    .and_then(|()| {
+                        session.process_cancellable(&signal, Some(&progress), Some(&cancelled))
+                    });
+                if !cancelled.load(Ordering::Acquire) {
+                    updates
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .event = Some(AgentRequestEvent::Finished(
+                        outcome.map(Box::new).map_err(|error| error.to_string()),
+                    ));
+                    wake();
+                }
+            })
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn finish_agent_request(&self, result: Result<Box<Proposal>, String>) {
+        let Some(request) = self.agent_execution.borrow_mut().in_flight.take() else {
+            return;
+        };
+        let failure = result.and_then(|proposal| {
+            self.validate_agent_task_target(&request.target)
+                .map_err(|error| error.to_string())?;
+            self.apply_agent_proposal(*proposal, &request)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(message) = failure {
+            let phase = if request.target.matches(
+                &self.store.state().document.identity,
+                self.store.scene_revision(),
+            ) {
+                EditorAgentTaskPhase::Failed
+            } else {
+                EditorAgentTaskPhase::Conflict
+            };
+            self.update_agent_task(phase, &message);
+            self.store
+                .dispatch(EditorAction::SetAIStatusMessage(Some(message.clone())));
+            let mut execution = self.agent_execution.borrow_mut();
+            execution.proposal = None;
+            let assistant_id = execution.assistant_message_id.take();
+            drop(execution);
+            if let Some(id) = assistant_id {
+                self.store.dispatch(EditorAction::UpdateChatMessage {
+                    id,
+                    assistant_state: AIChatAssistantState::Failed(message),
+                });
+            }
+        }
+        self.agent_execution.borrow_mut().request_id = None;
+    }
+
+    fn apply_agent_proposal(
+        &self,
+        proposal: Proposal,
+        request: &ActiveAgentRequest,
+    ) -> Result<(), RequestFailure> {
+        if proposal.plan.is_empty() && proposal.capability_drafts.is_empty() {
+            self.store.dispatch(EditorAction::SetAIStatusMessage(Some(
+                "No scene changes.".into(),
+            )));
+            let assistant_id = self
+                .agent_execution
+                .borrow_mut()
+                .assistant_message_id
+                .take();
+            if let Some(id) = assistant_id {
+                let reply = if proposal.plan.summary.is_empty() {
+                    "No scene changes needed.".to_owned()
+                } else {
+                    proposal.plan.summary.clone()
+                };
+                self.store.dispatch(EditorAction::UpdateChatMessage {
+                    id,
+                    assistant_state: AIChatAssistantState::Replied(reply),
+                });
+            }
+            self.update_agent_task(EditorAgentTaskPhase::Completed, &proposal.plan.summary);
+            if let Some(session) = &request.session {
+                session.record_outcome(&proposal.tool_use_id, "Acknowledged.", Some(&proposal.id));
+            }
+            return Ok(());
+        }
+
+        let scene_revision = self.scene.revision();
+        let scene = self.scene.scene();
+        let transaction = if let Some(plugin) = proposal
+            .capability_drafts
+            .iter()
+            .find_map(|draft| draft.source_plugin_id.as_deref())
+        {
+            let executor = self
+                .plugin_capability_executor
+                .borrow()
+                .clone()
+                .ok_or_else(|| EditorPluginCapabilityError::PluginNotEnabled(plugin.into()))?;
+            let snapshot = proposal
+                .capability_exposure_snapshot
+                .as_ref()
+                .ok_or(EditorPluginCapabilityError::MissingExposureSnapshot)?;
+            let queries =
+                self.make_plugin_query_snapshots(&proposal.capability_drafts, scene_revision)?;
+            executor.build_transaction(
+                &proposal.plan.summary,
+                proposal.plan.reasoning.as_deref(),
+                &proposal.capability_drafts,
+                snapshot,
+                &scene,
+                scene_revision,
+                &queries,
+                proposal.approval_policy,
+            )?
+        } else {
+            SceneEditPlanExecutor::new().build_transaction(
+                &proposal.plan,
+                &scene,
+                Some(scene_revision),
+                proposal.approval_policy,
+                proposal.capability_exposure_snapshot.as_ref(),
+                &BuiltInTypedCapabilityCatalog::registry(),
+            )?
+        };
+
+        self.log_console(
+            &format!("AI inference: {}ms", request.started.elapsed().as_millis()),
+            EditorConsoleSeverity::Info,
+            Some(proposal.plan.summary.clone()),
+            None,
+            None,
+        );
+        let context = self.make_capability_invocation_context(
+            IntentSource::Ai,
+            proposal.confidence,
+            Vec::new(),
+        );
+        {
+            let mut execution = self.agent_execution.borrow_mut();
+            execution.confidence = proposal.confidence;
+            execution.semantic_intent = Some(proposal.semantic_intent.clone());
+            execution.approval_policy = Some(proposal.approval_policy);
+            execution.proposal = Some(proposal);
+        }
+        self.submit_plan_transaction(&transaction, Some(context), CommitEntry::Ui)?;
+        Ok(())
+    }
+
+    pub(crate) fn cancel_agent_transport(&self) {
+        let request = self.agent_execution.borrow_mut().in_flight.take();
+        if let Some(request) = request {
+            request.cancel();
+        }
+    }
+}
 
 impl EditorApplication {
     /// Entry policies for every plan submission (UI, MCP, headless). Called
@@ -104,7 +547,10 @@ impl EditorApplication {
     /// hierarchy the transaction directly references. Parent IDs matter as well:
     /// spawning or moving a child changes the locked parent's hierarchy even
     /// when the child itself is new.
-    pub(crate) fn referenced_existing_entity_ids(&self, transaction: &TransactionIR) -> BTreeSet<u64> {
+    pub(crate) fn referenced_existing_entity_ids(
+        &self,
+        transaction: &TransactionIR,
+    ) -> BTreeSet<u64> {
         let mut result: BTreeSet<u64> = BTreeSet::new();
         let scene = self.scene.scene();
 
@@ -210,15 +656,13 @@ impl EditorApplication {
                 return;
             }
             let normalized = picked_option_id.to_lowercase();
-            let outcome = if ["skip", "discard", "reject", "deny", "cancel"]
-                .contains(&normalized.as_str())
-            {
-                ConfirmationAnswerOutcome::Skipped
-            } else {
-                ConfirmationAnswerOutcome::Accepted
-            };
-            let mut answer =
-                ConfirmationAnswer::new(question.id.clone(), outcome);
+            let outcome =
+                if ["skip", "discard", "reject", "deny", "cancel"].contains(&normalized.as_str()) {
+                    ConfirmationAnswerOutcome::Skipped
+                } else {
+                    ConfirmationAnswerOutcome::Accepted
+                };
+            let mut answer = ConfirmationAnswer::new(question.id.clone(), outcome);
             answer.picked_option_id = Some(picked_option_id.clone());
             answers.push(answer);
         }
@@ -251,10 +695,11 @@ impl EditorApplication {
                 .map(u64::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            self.store.dispatch(EditorAction::SetAIStatusMessage(Some(format!(
-                "The pending plan targets locked entities: {labels}. \
+            self.store
+                .dispatch(EditorAction::SetAIStatusMessage(Some(format!(
+                    "The pending plan targets locked entities: {labels}. \
                  Discard this confirmation, unlock them, and submit the action again."
-            ))));
+                ))));
             return;
         }
         let mut context = self.make_execution_context();
@@ -264,9 +709,7 @@ impl EditorApplication {
             .active_task()
             .map(|task| task.target.clone());
         let result = (|| {
-            if accepts_any_mutation
-                && let Some(target) = &target
-            {
+            if accepts_any_mutation && let Some(target) = &target {
                 self.validate_agent_task_target(target)?;
             }
             self.intent_coordinator
@@ -350,8 +793,10 @@ impl EditorApplication {
                             .contains(&option.id.to_lowercase().as_str())
                     })
                     .map(|option| option.id.clone());
-                let mut answer =
-                    ConfirmationAnswer::new(question.id.clone(), ConfirmationAnswerOutcome::Skipped);
+                let mut answer = ConfirmationAnswer::new(
+                    question.id.clone(),
+                    ConfirmationAnswerOutcome::Skipped,
+                );
                 answer.picked_option_id = option_id;
                 answer
             })
@@ -373,13 +818,14 @@ impl EditorApplication {
     /// The bookkeeping `skipPendingConfirmation` performs when the pipeline
     /// never owned the request.
     fn drop_agent_execution(&self) {
+        self.cancel_agent_transport();
         self.store
             .dispatch(EditorAction::SetPendingConfirmationRequest(None));
         self.store.dispatch(EditorAction::SetAgentCanvas(None));
         let mut exec = self.agent_execution.borrow_mut();
         exec.assistant_message_id = None;
         exec.proposal = None;
-        exec.request_task.take();
+        exec.request_id = None;
     }
 
     /// `logConsole` convenience for the confirmation paths.
@@ -392,5 +838,4 @@ impl EditorApplication {
             None,
         );
     }
-
 }

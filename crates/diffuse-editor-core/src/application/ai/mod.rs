@@ -1,3 +1,4 @@
+pub(crate) mod agent_host_calls;
 pub mod agent_tasks;
 pub mod ai_requests;
 pub mod ai_settings;

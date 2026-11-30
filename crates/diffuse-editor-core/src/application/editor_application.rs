@@ -82,10 +82,7 @@ use crate::workstation::services::EditorWorkstation;
 /// The panel activation hook installed by the app shell.
 pub type ActivatePanelHandler = std::rc::Rc<dyn Fn(&str)>;
 
-/// Swift declares `EditorApplication: @unchecked Sendable`. The assistant host
-/// seams (`PluginQuerySnapshotProvider`, the component-description provider)
-/// hand a weak reference to worker threads; those closures only reach the
-/// editor-thread entry points the session schedules.
+/// A weak editor link for callbacks whose entry points stay on the editor thread.
 pub(crate) struct SendableAppHandle(pub std::rc::Weak<EditorApplication>);
 
 impl SendableAppHandle {
@@ -157,6 +154,7 @@ pub struct EditorApplication {
     pub(crate) session: RefCell<Option<Arc<Session>>>,
     /// Tracks the in-flight agent request and its pending proposal.
     pub(crate) agent_execution: RefCell<EditorAgentExecution>,
+    pub(crate) agent_host_calls: crate::application::ai::agent_host_calls::AgentHostCalls,
     /// Background task that swaps in a new Session without blocking the main thread.
     pub(crate) pending_ai_setup_task: RefCell<Option<JoinHandle<()>>>,
     /// Background task streaming world observations into the active Session.
@@ -481,6 +479,7 @@ impl EditorApplication {
             agent_task_service: RefCell::new(EditorAgentTaskService::new()),
             session: RefCell::new(None),
             agent_execution: RefCell::new(EditorAgentExecution::new()),
+            agent_host_calls: crate::application::ai::agent_host_calls::AgentHostCalls::new(),
             pending_ai_setup_task: RefCell::new(None),
             pending_world_observation_task: RefCell::new(None),
             plugin_capability_executor: RefCell::new(None),
@@ -584,6 +583,7 @@ impl EditorApplication {
         if self.is_shutting_down.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.cancel_agent_transport();
         self.mcp_bridge.take();
         self.stop_watching_plugin_packages();
         self.subscriptions.console.stop();
@@ -594,6 +594,7 @@ impl EditorApplication {
         let scripts = &self.scene.script_runtime;
         scripts.set_gameplay_execution_enabled(false);
         self.scene.with_scene_mut(|scene| scripts.stop(scene));
+        self.workstation.tasks.shutdown();
         self.workstation.scripts.shutdown();
         self.workstation.version_control.stop_monitoring();
         self.scene.end_interactive_edit_history_group();

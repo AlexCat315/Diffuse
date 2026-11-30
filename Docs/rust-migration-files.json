@@ -2150,7 +2150,8 @@
         "crates/diffuse-editor-core/src/scripting/script_language_support.rs"
       ],
       "d1": "rewrite",
-      "status": "compiled"
+      "status": "tested",
+      "notes": "Batch 407 discovers Cargo test targets through rust-analyzer and keeps test IDs scoped to the project and target. Tested with the official rust-analyzer binary through the editor runtime."
     },
     {
       "source": "Editor/Sources/EditorCore/Scripting/SourceKitLSP/Language/AnalysisCache.swift",
@@ -2695,7 +2696,8 @@
       "rust": [
         "crates/diffuse-editor-core/src/tasks/runner.rs"
       ],
-      "status": "compiled"
+      "status": "tested",
+      "notes": "Batch 407 runs Cargo metadata on a cancellable worker and verifies resolve, build, run, test, single-test selection, and clean through the ordinary task entry points and real Bun host."
     },
     {
       "source": "Editor/Sources/EditorCore/VersionControl/Backend.swift",

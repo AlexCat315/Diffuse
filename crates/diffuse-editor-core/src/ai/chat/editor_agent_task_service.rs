@@ -2,12 +2,13 @@
 //! UI-independent task lifecycle shared by the thread, review and journal.
 
 use std::collections::BTreeSet;
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 
 use diffuse_ai::planning::proposal::Proposal;
 use diffuse_intent::transactions::transaction_ir::TransactionApprovalPolicy;
 use diffuse_plugin::Uuid;
 
+use crate::application::ai::ai_requests::ActiveAgentRequest;
 use crate::state::workspace::content::EditorContent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -185,7 +186,8 @@ impl Default for EditorAgentTaskService {
 /// Transport handles stay separate from the task read model and preferences.
 pub(crate) struct EditorAgentExecution {
     pub(crate) request_id: Option<Uuid>,
-    pub(crate) request_task: Option<JoinHandle<()>>,
+    pub(crate) in_flight: Option<ActiveAgentRequest>,
+    pub(crate) worker_gate: Arc<Mutex<()>>,
     pub(crate) proposal: Option<Proposal>,
     pub(crate) assistant_message_id: Option<String>,
     pub(crate) confirmation_target_entity_ids: BTreeSet<u64>,
@@ -204,7 +206,8 @@ impl EditorAgentExecution {
     pub(crate) fn new() -> Self {
         EditorAgentExecution {
             request_id: None,
-            request_task: None,
+            in_flight: None,
+            worker_gate: Arc::default(),
             proposal: None,
             assistant_message_id: None,
             confirmation_target_entity_ids: BTreeSet::new(),

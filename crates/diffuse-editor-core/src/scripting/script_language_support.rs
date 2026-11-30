@@ -19,7 +19,7 @@
 //! the actor could.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use cove_logging::{Level, LogEvent, LogSystem};
 use cove_system::command::ProcessCommand;
+use cove_system::paths::PathIdentity;
 use cove_ui_compose::primitives::text::text_buffer::TextBuffer;
 use diffuse_lsp::byte_stream::LspNotification;
 use diffuse_lsp::configuration::{ConnectHook, LanguageServerConfiguration, file_uri};
@@ -1170,39 +1171,16 @@ impl ScriptLanguageSupport {
                 None => return Err(LspClientError::NotRunning.into()),
             }
         };
-        let payload =
-            client.request("workspace/tests", Some(json!({})), Duration::from_secs(30))?;
+        let project = PathIdentity::canonical_url(&self.workspace.project_root_url());
+        let identifiers = match discover_cargo_tests(&client, &project) {
+            Err(LspClientError::ServerError { code: -32601, .. }) => {
+                let payload = client.request("workspace/tests", Some(json!({})), Duration::from_secs(30))?;
+                legacy_workspace_tests(payload.as_deref())
+            }
+            outcome => outcome?,
+        };
         let connection_matches = self.lock().lifecycle.connection_id == connection_id;
-        if !connection_matches {
-            return Ok(Vec::new());
-        }
-        let Some(payload) = payload else {
-            return Ok(Vec::new());
-        };
-        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&payload) else {
-            return Ok(Vec::new());
-        };
-        fn visit(item: &Value, identifiers: &mut Vec<String>) {
-            let children: Vec<Value> = item
-                .get("children")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if children.is_empty()
-                && let Some(id) = item.get("id").and_then(Value::as_str)
-                && item.get("disabled").and_then(Value::as_bool) != Some(true)
-            {
-                identifiers.push(id.to_string());
-            }
-            for child in &children {
-                visit(child, identifiers);
-            }
-        }
-        let mut identifiers = Vec::new();
-        for item in &items {
-            visit(item, &mut identifiers);
-        }
-        Ok(identifiers)
+        Ok(if connection_matches { identifiers } else { Vec::new() })
     }
 
     /// Declarations across the indexed workspace whose names match `query`.
@@ -1815,6 +1793,102 @@ impl ScriptLanguageSupport {
         }
         self.deliver(deliveries);
     }
+}
+
+fn discover_cargo_tests(client: &LspClient, project_root: &Path) -> Result<Vec<String>, LspClientError> {
+    let mut pending = vec![None];
+    let mut resolved = BTreeSet::new();
+    let mut tests = BTreeSet::new();
+    while let Some(parent) = pending.pop() {
+        let params = parent.map_or_else(|| json!({}), |id: String| json!({ "testId": id }));
+        let payload = client.request("experimental/discoverTest", Some(params), Duration::from_secs(30))?;
+        let response = payload.as_deref()
+            .map(serde_json::from_slice::<Value>)
+            .transpose()
+            .map_err(|error| LspClientError::ProtocolViolation(error.to_string()))?;
+        let Some(items) = response.as_ref().and_then(|result| result["tests"].as_array()) else {
+            continue;
+        };
+        let loaded_parents: BTreeSet<_> = items.iter().filter_map(|item| item["parent"].as_str()).collect();
+        for item in items {
+            if item["kind"].as_str() == Some("test") {
+                if let Some(id) = cargo_test_id(item, project_root) {
+                    tests.insert(id);
+                }
+            } else if item["canResolveChildren"].as_bool() == Some(true)
+                && let Some(id) = item["id"].as_str()
+                && !loaded_parents.contains(id)
+                && resolved.insert(id.to_owned())
+            {
+                pending.push(Some(id.to_owned()));
+            }
+        }
+    }
+    Ok(tests.into_iter().collect())
+}
+
+fn cargo_test_id(item: &Value, project_root: &Path) -> Option<String> {
+    let runnable = &item["runnable"];
+    if runnable["kind"].as_str() != Some("cargo") {
+        return None;
+    }
+    let arguments = &runnable["args"];
+    let root = arguments["workspaceRoot"].as_str().or_else(|| arguments["cwd"].as_str())?;
+    if PathIdentity::canonical_url(Path::new(root)) != project_root {
+        return None;
+    }
+    let name = arguments["executableArgs"].as_array()?.first()?.as_str()?;
+    if name.is_empty() || name.starts_with('-') || name.contains('\0') {
+        return None;
+    }
+    let cargo = arguments["cargoArgs"].as_array()?;
+    let package = cargo.iter().enumerate().find_map(|(index, argument)| {
+        let argument = argument.as_str()?;
+        if matches!(argument, "--package" | "-p") {
+            return cargo.get(index + 1)?.as_str();
+        }
+        argument.strip_prefix("--package=")
+    });
+    let target = cargo.iter().enumerate().find_map(|(index, argument)| {
+        let argument = argument.as_str()?;
+        if argument == "--lib" {
+            return Some(("lib", None));
+        }
+        let selector = argument.strip_prefix("--")?;
+        if matches!(selector, "bin" | "test" | "example" | "bench") {
+            return Some((selector, cargo.get(index + 1)?.as_str()));
+        }
+        None
+    });
+    Some(match (package, target) {
+        (Some(package), Some((selector, Some(target)))) => format!("{package}::{selector}::{target}/{name}"),
+        (Some(package), Some((selector, None))) => format!("{package}::{selector}/{name}"),
+        (Some(package), None) => format!("{package}/{name}"),
+        (None, _) => name.to_owned(),
+    })
+}
+
+fn legacy_workspace_tests(payload: Option<&[u8]>) -> Vec<String> {
+    fn visit(item: &Value, identifiers: &mut Vec<String>) {
+        let children = item["children"].as_array().map_or(&[][..], Vec::as_slice);
+        if children.is_empty()
+            && let Some(id) = item["id"].as_str()
+            && item["disabled"].as_bool() != Some(true)
+        {
+            identifiers.push(id.to_owned());
+        }
+        for child in children {
+            visit(child, identifiers);
+        }
+    }
+    let Some(Ok(Value::Array(items))) = payload.map(serde_json::from_slice) else {
+        return Vec::new();
+    };
+    let mut identifiers = Vec::new();
+    for item in &items {
+        visit(item, &mut identifiers);
+    }
+    identifiers
 }
 
 /// `LSPJSON.data(...)` in the builder position: the client takes structural

@@ -72,7 +72,7 @@ enum Target {
     Resource(EditorIssueTarget),
     Entity(u64),
     Symbol(ScriptDefinitionLocation),
-    Assistant,
+    Assistant(Option<String>),
 }
 
 #[derive(Clone)]
@@ -213,7 +213,20 @@ impl CommandPaletteOverlay {
             Target::Symbol(location) => {
                 app.open_swift_location(location);
             }
-            Target::Assistant => self.bundle.studio.show(EditorStudioView::agent()),
+            Target::Assistant(prompt) => {
+                self.bundle.studio.show(EditorStudioView::agent());
+                if let Some(prompt) = prompt {
+                    if app.is_ai_available() {
+                        app.submit_natural_language_intent(prompt);
+                    } else {
+                        EditorCommandDispatcher::from_palette(
+                            EditorCommand::OpenSettings,
+                            &self.bundle,
+                            &self.context,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -365,17 +378,25 @@ impl CommandPaletteOverlay {
                 .then_with(|| left.id.cmp(&right.id))
         });
         let mut results: Vec<_> = ranked.into_iter().take(60).map(|(item, _)| item).collect();
-        if scope == EditorPaletteScope::Intent && query.is_empty() && app.is_agent_enabled() {
+        if scope == EditorPaletteScope::Intent && app.is_agent_enabled() {
+            let prompt = (!query.is_empty()).then(|| query.to_owned());
             results.insert(
                 0,
                 SearchResult {
                     id: "agent.intent".into(),
-                    title: localized("Open Assistant"),
-                    detail: String::new(),
-                    shortcut: None,
+                    title: prompt.as_ref().map_or_else(
+                        || localized("Open Assistant"),
+                        |text| format!("{} · {text}", localized("Ask Cove")),
+                    ),
+                    detail: localized(if app.is_ai_available() {
+                        "Work with the assistant in this context"
+                    } else {
+                        "Set an AI provider in Settings to enable."
+                    }),
+                    shortcut: Some("↵".into()),
                     searchable: String::new(),
                     enabled: true,
-                    target: Target::Assistant,
+                    target: Target::Assistant(prompt),
                 },
             );
         }
